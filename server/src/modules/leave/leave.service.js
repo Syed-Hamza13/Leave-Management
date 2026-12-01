@@ -1275,18 +1275,23 @@ export async function getLeaveSettings() {
 }
 
 export async function saveLeaveSettings(settings, actorUserId) {
+  const existing = await findLeaveSettings();
+  const merged = {
+    ...existing,
+    ...settings,
+  };
   await withTransaction(async (conn) => {
-    await repoSaveLeaveSettings(conn, settings, actorUserId);
+    await repoSaveLeaveSettings(conn, merged, actorUserId);
     await recordAudit({
       connection: conn,
       action: "leave.settings.update",
       entityType: "app_settings",
       entityId: "leave_settings",
-      summary: { ...settings },
+      summary: { ...merged },
       actorUserId,
     });
   });
-  return settings;
+  return merged;
 }
 
 export async function getHolidays() {

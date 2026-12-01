@@ -14,7 +14,12 @@ import useAsyncData from "../../hooks/useAsyncData.js";
 import useMutation from "../../hooks/useMutation.js";
 import { PERMISSIONS } from "../../lib/permissions.js";
 import { errorMessage, fieldErrors } from "../../services/errors.js";
-import { settings as settingsApi } from "../../services/resources.js";
+import { leave as leaveApi, settings as settingsApi } from "../../services/resources.js";
+import {
+  DEFAULT_TIMEZONE,
+  TIMEZONE_OPTIONS,
+  formatFullDateTimeInTimezone,
+} from "../../lib/timezones.js";
 
 import { usePermissions } from "../permissions/PermissionsContext.js";
 
@@ -75,9 +80,34 @@ export default function SettingsPage() {
   const [testResult, setTestResult] = useState(null);
 
   const { data, loading, error, reload } = useAsyncData("settings", () => settingsApi.list());
+  const {
+    data: regionalData,
+    reload: reloadRegional,
+  } = useAsyncData("settings-timezone", () => leaveApi.getSettings());
 
   const { run: runSave, pending: saving, error: saveError } = useMutation();
+  const { run: runSaveTimezone, pending: savingTimezone } = useMutation();
   const { run: runTest, pending: testing } = useMutation();
+
+  const savedTimezone = regionalData?.data?.timezone || DEFAULT_TIMEZONE;
+  const [timezoneDraft, setTimezoneDraft] = useState(null);
+  const effectiveTimezone = timezoneDraft ?? savedTimezone;
+  const timezoneDirty = timezoneDraft !== null && timezoneDraft !== savedTimezone;
+
+  async function handleSaveTimezone(event) {
+    event.preventDefault();
+    const outcome = await runSaveTimezone(() =>
+      leaveApi.saveSettings({ timezone: effectiveTimezone })
+    );
+    if (outcome.ok) {
+      setTimezoneDraft(null);
+      window.dispatchEvent(new CustomEvent("notifications:refresh"));
+      toast.success("Timezone setting saved.");
+      reloadRegional();
+      return;
+    }
+    toast.danger(errorMessage(outcome.error, "Failed to save timezone setting."));
+  }
 
   const saved = data?.data ?? null;
   const smtp = saved?.smtp ?? null;
@@ -221,6 +251,56 @@ export default function SettingsPage() {
           in the server environment first.
         </p>
       ) : null}
+
+      {/* Regional & Timezone Card */}
+      <section className="space-y-4 rounded-card border border-line bg-surface p-4 sm:p-5">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0">
+            <h2 className="text-sm font-semibold text-ink">Regional &amp; Timezone</h2>
+            <p className="mt-1 text-sm text-ink-soft">
+              Set the display timezone for notifications and time-sensitive activity (defaults to Indian Standard Time).
+            </p>
+          </div>
+          <Badge tone="success">{effectiveTimezone}</Badge>
+        </div>
+
+        <form onSubmit={handleSaveTimezone} className="space-y-4">
+          <div className="grid gap-3 sm:grid-cols-2 items-end">
+            <Select
+              id="app-timezone"
+              label="Time Zone"
+              disabled={!canManage}
+              value={effectiveTimezone}
+              options={TIMEZONE_OPTIONS}
+              onChange={(e) => setTimezoneDraft(e.target.value)}
+            />
+            <div className="rounded-control border border-line bg-surface-muted/40 px-3 py-2 text-xs text-ink-soft">
+              <span className="block text-[10px] font-semibold uppercase tracking-wider text-ink-muted">
+                Current Time Preview
+              </span>
+              <span className="font-semibold text-ink">
+                {formatFullDateTimeInTimezone(new Date(), effectiveTimezone)}
+              </span>
+            </div>
+          </div>
+
+          {canManage ? (
+            <div className="flex flex-wrap items-center gap-2 border-t border-line pt-4">
+              <Button type="submit" loading={savingTimezone} disabled={!timezoneDirty}>
+                Save timezone
+              </Button>
+              <Button
+                variant="secondary"
+                type="button"
+                disabled={savingTimezone || effectiveTimezone === DEFAULT_TIMEZONE}
+                onClick={() => setTimezoneDraft(DEFAULT_TIMEZONE)}
+              >
+                Reset to Indian Time (IST)
+              </Button>
+            </div>
+          ) : null}
+        </form>
+      </section>
 
       <section className="space-y-4 rounded-card border border-line bg-surface p-4 sm:p-5">
         <div className="flex flex-wrap items-start justify-between gap-3">

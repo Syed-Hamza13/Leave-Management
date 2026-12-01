@@ -15,6 +15,11 @@ import useAsyncData from "../../hooks/useAsyncData.js";
 import useMutation from "../../hooks/useMutation.js";
 import { errorMessage } from "../../services/errors.js";
 import { leave as leaveApi } from "../../services/resources.js";
+import {
+  DEFAULT_TIMEZONE,
+  TIMEZONE_OPTIONS,
+  formatFullDateTimeInTimezone,
+} from "../../lib/timezones.js";
 import RuleDialog from "./RuleDialog.jsx";
 
 const DEFAULT_WAITING_TEMPLATE =
@@ -50,6 +55,7 @@ export default function LeaveRulesPage() {
   const [selectedRuleIds, setSelectedRuleIds] = useState(new Set());
   const [actionsMenuOpen, setActionsMenuOpen] = useState(false);
   const [workflowSettingsOpen, setWorkflowSettingsOpen] = useState(false);
+  const [timezone, setTimezone] = useState(DEFAULT_TIMEZONE);
   const [waitingMessageTemplate, setWaitingMessageTemplate] = useState(DEFAULT_WAITING_TEMPLATE);
   const [ccRequestTitleTemplate, setCcRequestTitleTemplate] = useState(DEFAULT_CC_REQUEST_TITLE);
   const [ccRequestMessageTemplate, setCcRequestMessageTemplate] = useState(DEFAULT_CC_REQUEST_MESSAGE);
@@ -71,6 +77,7 @@ export default function LeaveRulesPage() {
     try {
       const res = await leaveApi.getSettings();
       const s = res?.data || {};
+      setTimezone(s.timezone || DEFAULT_TIMEZONE);
       setWaitingMessageTemplate(s.waitingMessageTemplate || DEFAULT_WAITING_TEMPLATE);
       setCcRequestTitleTemplate(s.ccRequestTitleTemplate || DEFAULT_CC_REQUEST_TITLE);
       setCcRequestMessageTemplate(s.ccRequestMessageTemplate || DEFAULT_CC_REQUEST_MESSAGE);
@@ -78,6 +85,7 @@ export default function LeaveRulesPage() {
       setCcApprovalMessageTemplate(s.ccApprovalMessageTemplate || DEFAULT_CC_APPROVAL_MESSAGE);
     } catch (err) {
       console.error("Failed to load settings:", err);
+      setTimezone(DEFAULT_TIMEZONE);
       setWaitingMessageTemplate(DEFAULT_WAITING_TEMPLATE);
       setCcRequestTitleTemplate(DEFAULT_CC_REQUEST_TITLE);
       setCcRequestMessageTemplate(DEFAULT_CC_REQUEST_MESSAGE);
@@ -91,6 +99,7 @@ export default function LeaveRulesPage() {
   async function handleSaveSettings() {
     const outcome = await saveRuleMutation(() =>
       leaveApi.saveSettings({
+        timezone: timezone || DEFAULT_TIMEZONE,
         waitingMessageTemplate: waitingMessageTemplate.trim() || DEFAULT_WAITING_TEMPLATE,
         ccRequestTitleTemplate: ccRequestTitleTemplate.trim() || DEFAULT_CC_REQUEST_TITLE,
         ccRequestMessageTemplate: ccRequestMessageTemplate.trim() || DEFAULT_CC_REQUEST_MESSAGE,
@@ -102,6 +111,7 @@ export default function LeaveRulesPage() {
       toast.danger(errorMessage(outcome.error, "Failed to save workflow settings."));
       return;
     }
+    window.dispatchEvent(new CustomEvent("notifications:refresh"));
     toast.success("Workflow settings updated successfully.");
     setWorkflowSettingsOpen(false);
   }
@@ -672,6 +682,48 @@ export default function LeaveRulesPage() {
               <LoadingState label="Loading workflow settings..." />
             ) : (
               <div className="space-y-5">
+                {/* Regional & Timezone Section */}
+                <div className="p-4 rounded-lg bg-slate-50 border border-slate-200 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <h4 className="text-sm font-semibold text-slate-900 flex items-center gap-1.5">
+                        <span>🕒 Display Timezone</span>
+                        <span className="text-[11px] font-normal px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700">
+                          Default: IST
+                        </span>
+                      </h4>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        Used to format notification timestamps and dates across the application.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setTimezone(DEFAULT_TIMEZONE)}
+                      className="text-xs font-semibold text-indigo-600 hover:text-indigo-800 underline hover:no-underline"
+                    >
+                      Reset to IST
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3 items-end">
+                    <Select
+                      id="workflow-timezone"
+                      label="Application Timezone"
+                      value={timezone}
+                      options={TIMEZONE_OPTIONS}
+                      onChange={(e) => setTimezone(e.target.value)}
+                    />
+                    <div className="rounded-md border border-slate-200 bg-white px-3 py-2 text-xs text-slate-600">
+                      <span className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                        Current Time in Selected Zone
+                      </span>
+                      <span className="font-semibold text-slate-900">
+                        {formatFullDateTimeInTimezone(new Date(), timezone)}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
                 {/* Sequential Approval Hover Message Section */}
                 <div className="p-4 rounded-lg bg-slate-50 border border-slate-200 space-y-3">
                   <div className="flex items-center justify-between">

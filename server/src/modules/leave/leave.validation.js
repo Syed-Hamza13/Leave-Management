@@ -85,6 +85,19 @@ export const leaveRulesSchema = z.object({
 });
 
 export const leaveSettingsSchema = z.object({
+  timezone: z
+    .string()
+    .min(1)
+    .max(100)
+    .refine((tz) => {
+      try {
+        Intl.DateTimeFormat(undefined, { timeZone: tz });
+        return true;
+      } catch {
+        return false;
+      }
+    }, "Invalid IANA timezone.")
+    .optional(),
   waitingMessageTemplate: z
     .string()
     .min(1, "Waiting message template cannot be empty.")

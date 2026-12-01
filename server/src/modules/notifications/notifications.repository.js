@@ -1,6 +1,19 @@
 import { db } from "../../config/database.js";
 import { parseJsonColumn, stringifyJsonColumn } from "../../lib/jsonColumn.js";
 
+function toIsoTimestamp(rawDate, epochMs) {
+  if (epochMs !== undefined && epochMs !== null && Number.isFinite(Number(epochMs))) {
+    return new Date(Number(epochMs)).toISOString();
+  }
+  if (!rawDate) return null;
+  if (rawDate instanceof Date) return rawDate.toISOString();
+  const str = String(rawDate).trim();
+  if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(str)) {
+    return `${str.replace(" ", "T")}Z`;
+  }
+  return str;
+}
+
 function mapNotification(row) {
   return {
     id: Number(row.id),
@@ -14,9 +27,9 @@ function mapNotification(row) {
     linkUrl: row.link_url,
     metadata: parseJsonColumn(row.metadata, {}),
     isRead: Boolean(row.is_read),
-    readAt: row.read_at,
+    readAt: toIsoTimestamp(row.read_at, row.read_at_ms),
     createdBy: row.created_by ? Number(row.created_by) : null,
-    createdAt: row.created_at,
+    createdAt: toIsoTimestamp(row.created_at, row.created_at_ms),
   };
 }
 
@@ -85,8 +98,10 @@ export async function findNotificationsByUser(userId, { limit = 30, unreadOnly =
         metadata,
         is_read,
         read_at,
+        UNIX_TIMESTAMP(read_at) * 1000 AS read_at_ms,
         created_by,
-        created_at
+        created_at,
+        UNIX_TIMESTAMP(created_at) * 1000 AS created_at_ms
       FROM notifications
       WHERE ${conditions.join(" AND ")}
       ORDER BY id DESC

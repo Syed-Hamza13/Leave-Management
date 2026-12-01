@@ -1,21 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { useNavigate } from "react-router-dom";
+import { DEFAULT_TIMEZONE, formatNotificationTimestamp } from "../../lib/timezones.js";
 import { notifications as notificationsApi } from "../../services/resources.js";
-
-function formatRelativeTime(dateInput) {
-  if (!dateInput) return "";
-  const date = new Date(dateInput);
-  if (Number.isNaN(date.getTime())) return "";
-  const diffSec = Math.max(0, Math.floor((Date.now() - date.getTime()) / 1000));
-  if (diffSec < 60) return "Just now";
-  const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin}m ago`;
-  const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `${diffHr}h ago`;
-  const diffDay = Math.floor(diffHr / 24);
-  if (diffDay < 7) return `${diffDay}d ago`;
-  return date.toLocaleDateString();
-}
 
 export default function NotificationBell() {
   const navigate = useNavigate();
@@ -23,6 +9,7 @@ export default function NotificationBell() {
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState([]);
   const [unreadCount, setUnreadCount] = useState(0);
+  const [timezone, setTimezone] = useState(DEFAULT_TIMEZONE);
   const [loading, setLoading] = useState(false);
 
   const loadNotifications = useCallback(async ({ silent = false } = {}) => {
@@ -33,6 +20,7 @@ export default function NotificationBell() {
       if (data) {
         setItems(Array.isArray(data.items) ? data.items : []);
         setUnreadCount(Number(data.unreadCount || 0));
+        if (data.timezone) setTimezone(data.timezone);
       }
     } catch {
       // Fail silently on background poll so shell UI stays uninterrupted
@@ -51,6 +39,7 @@ export default function NotificationBell() {
         if (active && data) {
           setItems(Array.isArray(data.items) ? data.items : []);
           setUnreadCount(Number(data.unreadCount || 0));
+          if (data.timezone) setTimezone(data.timezone);
         }
       } catch {
         // Fail silently on background poll
@@ -196,41 +185,48 @@ export default function NotificationBell() {
                 </p>
               </div>
             ) : (
-              items.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => handleItemClick(item)}
-                  className={`w-full text-left px-4 py-3 transition-colors hover:bg-slate-50 flex items-start gap-2.5 ${
-                    item.isRead ? "bg-white" : "bg-indigo-50/40"
-                  }`}
-                >
-                  <span
-                    className={`mt-1.5 h-2 w-2 rounded-full shrink-0 ${
-                      item.isRead ? "bg-slate-300" : "bg-indigo-600"
+              items.map((item) => {
+                const ts = formatNotificationTimestamp(item.createdAt, timezone);
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => handleItemClick(item)}
+                    className={`w-full text-left px-4 py-3 transition-colors hover:bg-slate-50 flex items-start gap-2.5 ${
+                      item.isRead ? "bg-white" : "bg-indigo-50/40"
                     }`}
-                  />
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <div className="flex items-start justify-between gap-2">
-                      <p
-                        className={`text-xs leading-snug ${
-                          item.isRead
-                            ? "font-medium text-slate-700"
-                            : "font-semibold text-slate-900"
-                        }`}
-                      >
-                        {item.title}
+                  >
+                    <span
+                      className={`mt-1.5 h-2 w-2 rounded-full shrink-0 ${
+                        item.isRead ? "bg-slate-300" : "bg-indigo-600"
+                      }`}
+                    />
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex items-start justify-between gap-2">
+                        <p
+                          className={`text-xs leading-snug ${
+                            item.isRead
+                              ? "font-medium text-slate-700"
+                              : "font-semibold text-slate-900"
+                          }`}
+                        >
+                          {item.title}
+                        </p>
+                        <span
+                          className="shrink-0 text-[10px] text-slate-400 whitespace-nowrap"
+                          title={ts.full ? `${ts.full} (${timezone})` : ""}
+                        >
+                          {ts.relative}
+                          {ts.clock ? ` • ${ts.clock}` : ""}
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-600 leading-relaxed whitespace-pre-line">
+                        {item.message}
                       </p>
-                      <span className="shrink-0 text-[10px] text-slate-400">
-                        {formatRelativeTime(item.createdAt)}
-                      </span>
                     </div>
-                    <p className="text-xs text-slate-600 leading-relaxed whitespace-pre-line">
-                      {item.message}
-                    </p>
-                  </div>
-                </button>
-              ))
+                  </button>
+                );
+              })
             )}
           </div>
         </div>
