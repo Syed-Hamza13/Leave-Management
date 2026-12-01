@@ -64,7 +64,18 @@ export const leaveRulesSchema = z.object({
           entityName: z.string().optional(),
           userId: z.union([z.number(), z.string()]).optional(),
           fallbackUserId: z.union([z.number(), z.string()]).optional(),
-          notifyTargets: z.array(z.any()).optional().default([]),
+          notifyTargets: z
+            .array(
+              z
+                .object({
+                  table: z.string().min(1),
+                  column: z.string().min(1),
+                  notifyOn: z.enum(["on_request", "on_approval", "both"]).optional().default("both"),
+                })
+                .passthrough()
+            )
+            .optional()
+            .default([]),
           noticeDays: z.coerce.number().int().optional().default(2),
           slaHours: z.coerce.number().int().optional().default(48),
         })
@@ -78,6 +89,26 @@ export const leaveSettingsSchema = z.object({
     .string()
     .min(1, "Waiting message template cannot be empty.")
     .max(500, "Waiting message template must not exceed 500 characters.")
+    .optional(),
+  ccRequestTitleTemplate: z
+    .string()
+    .min(1, "Request notification title cannot be empty.")
+    .max(200, "Request notification title must not exceed 200 characters.")
+    .optional(),
+  ccRequestMessageTemplate: z
+    .string()
+    .min(1, "Request notification message cannot be empty.")
+    .max(1000, "Request notification message must not exceed 1000 characters.")
+    .optional(),
+  ccApprovalTitleTemplate: z
+    .string()
+    .min(1, "Approval notification title cannot be empty.")
+    .max(200, "Approval notification title must not exceed 200 characters.")
+    .optional(),
+  ccApprovalMessageTemplate: z
+    .string()
+    .min(1, "Approval notification message cannot be empty.")
+    .max(1000, "Approval notification message must not exceed 1000 characters.")
     .optional(),
 });
 

@@ -24,21 +24,10 @@ const OPERATORS = [
   { value: "contains", label: "Contains text" },
 ];
 
-const NOTIFY_TARGET_TYPES = [
-  { value: "council", label: "Council / Committee (e.g. EC, AC, Programme Committee)" },
-  { value: "entity_incharge", label: "Entity In-Charge (e.g. Center / Project / Programme Head)" },
-  { value: "user_relation", label: "User Supervisor / Reference (e.g. reports_to)" },
-  { value: "direct_user", label: "Specific User Account" },
-];
-
-const NOTIFY_PRESETS = [
-  { type: "entity_incharge", entityTypeKey: "center", columnKey: "center_in_charge", label: "Centre In-Charge" },
-  { type: "entity_incharge", entityTypeKey: "project", columnKey: "project_incharge", label: "Project In-Charge" },
-  { type: "entity_incharge", entityTypeKey: "programme", columnKey: "programme_coordinator", label: "Programme Coordinator" },
-  { type: "council", entityName: "Academic Council", label: "Academic Council (AC)" },
-  { type: "council", entityName: "Executive Council", label: "Executive Council (EC)" },
-  { type: "council", entityName: "Programme Committee", label: "Programme Committee" },
-  { type: "user_relation", field: "reports_to", label: "Local Coordinator (reports_to)" },
+const NOTIFY_TIMING_OPTIONS = [
+  { value: "on_request", label: "At Leave Request" },
+  { value: "on_approval", label: "At Final Approval" },
+  { value: "both", label: "Both (Request & Approval)" },
 ];
 
 const LEAVE_TYPES = [
@@ -498,24 +487,28 @@ export default function RuleDialog({ open, rule, onClose, onSave, saving, onDele
     }
   }, [approversList, draft.actions?.approvers]);
 
-  // Returns columns for a table that are not already selected by OTHER rows
-  function getAvailableColumnsForTable(tableKey, rowIndex) {
+  // Shared helper: returns columns for a table not already selected by OTHER rows in the given list
+  function getAvailableColumnsForList(list, tableKey, rowIndex) {
     const tableDef = tablesWithUserRefCols[tableKey];
     if (!tableDef) return [];
 
     const currentSelectedCol =
-      approversList[rowIndex]?.table === tableKey ? approversList[rowIndex]?.column : null;
+      list[rowIndex]?.table === tableKey ? list[rowIndex]?.column : null;
 
-    const usedColsInOtherRows = approversList
-      .filter((_, idx) => idx !== rowIndex && _.table === tableKey)
-      .map((a) => a.column);
+    const usedColsInOtherRows = list
+      .filter((item, idx) => idx !== rowIndex && item.table === tableKey)
+      .map((item) => item.column);
 
     return tableDef.columns.filter(
       (c) => c.value === currentSelectedCol || !usedColsInOtherRows.includes(c.value)
     );
   }
 
-  // All available tables for Table dropdown (consistent across all approver rows)
+  function getAvailableColumnsForTable(tableKey, rowIndex) {
+    return getAvailableColumnsForList(approversList, tableKey, rowIndex);
+  }
+
+  // All available tables for Table dropdown (consistent across all approver & CC rows)
   const allTableOptions = useMemo(() => {
     return Object.values(tablesWithUserRefCols).map((t) => ({
       value: t.key,
@@ -523,18 +516,79 @@ export default function RuleDialog({ open, rule, onClose, onSave, saving, onDele
     }));
   }, [tablesWithUserRefCols]);
 
-  // Find next unused approver across all tables for "+ Add Approver"
-  const nextAvailableApprover = useMemo(() => {
+  // Shared helper: find next unused (table, column) pair across all tables
+  function findNextUnusedPair(list) {
     for (const t of Object.values(tablesWithUserRefCols)) {
       const unusedCols = t.columns.filter(
-        (c) => !approversList.some((a) => a.table === t.key && a.column === c.value)
+        (c) => !list.some((item) => item.table === t.key && item.column === c.value)
       );
       if (unusedCols.length > 0) {
         return { table: t.key, column: unusedCols[0].value };
       }
     }
     return null;
-  }, [tablesWithUserRefCols, approversList]);
+  }
+
+  // Find next unused approver across all tables for "+ Add Approver"
+  const nextAvailableApprover = useMemo(
+    () => findNextUnusedPair(approversList),
+    [tablesWithUserRefCols, approversList]
+  );
+
+  // Normalized list of Informed / CC targets [{ table, column, notifyOn }]
+  const notifyTargetsList = useMemo(() => {
+    const raw = Array.isArray(draft.actions?.notifyTargets) ? draft.actions.notifyTargets : [];
+    return raw
+      .filter((t) => t && t.table && t.column)
+      .map((t) => ({
+        table: t.table,
+        column: t.column,
+        notifyOn: ["on_request", "on_approval", "both"].includes(t.notifyOn) ? t.notifyOn : "both",
+      }));
+  }, [draft.actions?.notifyTargets]);
+
+  const nextAvailableNotifyTarget = useMemo(
+    () => findNextUnusedPair(notifyTargetsList),
+    [tablesWithUserRefCols, notifyTargetsList]
+  );
+
+  function computeTableChangeForList(list, rowIndex, newTableKey, defaults = {}) {
+    const prevTable = list[rowIndex]?.table;
+    const prevCol = list[rowIndex]?.column;
+    const existingRow = list[rowIndex] || {};
+
+    const availableCols = getAvailableColumnsForList(list, newTableKey, rowIndex);
+    const updated = [...list];
+
+    if (availableCols.length > 0) {
+      updated[rowIndex] = { ...defaults, ...existingRow, table: newTableKey, column: availableCols[0].value };
+    } else {
+      const conflictingIdx = list.findIndex(
+        (a, idx) => idx !== rowIndex && a.table === newTableKey
+      );
+
+      if (conflictingIdx !== -1 && prevTable) {
+        const conflictingCol = list[conflictingIdx].column;
+        const prevTableDef = tablesWithUserRefCols[prevTable];
+        const swapCol =
+          prevTableDef?.columns?.find((c) => c.value === prevCol)?.value ||
+          prevTableDef?.columns?.[0]?.value ||
+          prevCol;
+
+        updated[rowIndex] = { ...defaults, ...existingRow, table: newTableKey, column: conflictingCol };
+        updated[conflictingIdx] = { ...list[conflictingIdx], table: prevTable, column: swapCol };
+      } else {
+        const tableDef = tablesWithUserRefCols[newTableKey];
+        updated[rowIndex] = {
+          ...defaults,
+          ...existingRow,
+          table: newTableKey,
+          column: tableDef?.columns?.[0]?.value || "",
+        };
+      }
+    }
+    return updated;
+  }
 
   function handleAddApprover() {
     if (!nextAvailableApprover) return;
@@ -552,35 +606,9 @@ export default function RuleDialog({ open, rule, onClose, onSave, saving, onDele
   }
 
   function handleApproverTableChange(rowIndex, newTableKey) {
-    const prevTable = approversList[rowIndex]?.table;
-    const prevCol = approversList[rowIndex]?.column;
-
-    const availableCols = getAvailableColumnsForTable(newTableKey, rowIndex);
-    const updated = [...approversList];
-
-    if (availableCols.length > 0) {
-      updated[rowIndex] = { table: newTableKey, column: availableCols[0].value };
-    } else {
-      // All columns of newTableKey are in use by another row; swap tables with that row!
-      const conflictingIdx = approversList.findIndex(
-        (a, idx) => idx !== rowIndex && a.table === newTableKey
-      );
-
-      if (conflictingIdx !== -1 && prevTable) {
-        const conflictingCol = approversList[conflictingIdx].column;
-        const prevTableDef = tablesWithUserRefCols[prevTable];
-        const swapCol =
-          prevTableDef?.columns?.find((c) => c.value === prevCol)?.value ||
-          prevTableDef?.columns?.[0]?.value ||
-          prevCol;
-
-        updated[rowIndex] = { table: newTableKey, column: conflictingCol };
-        updated[conflictingIdx] = { table: prevTable, column: swapCol };
-      } else {
-        const tableDef = tablesWithUserRefCols[newTableKey];
-        updated[rowIndex] = { table: newTableKey, column: tableDef?.columns?.[0]?.value || "" };
-      }
-    }
+    const updated = computeTableChangeForList(approversList, rowIndex, newTableKey, {
+      multiUserPolicy: "any",
+    });
 
     setDraft((prev) => ({
       ...prev,
@@ -668,16 +696,6 @@ export default function RuleDialog({ open, rule, onClose, onSave, saving, onDele
       },
     }));
   }
-
-  // User supervisor references for Actions routing
-  const userRefOptions = useMemo(() => {
-    return userColumns
-      .filter((c) => c.dataType === "user_reference")
-      .map((c) => ({
-        value: c.key,
-        label: `${c.label || c.key} (${c.key})`,
-      }));
-  }, [userColumns]);
 
   // Build clean list of User Attributes
   const userAttributes = useMemo(() => {
@@ -968,77 +986,63 @@ export default function RuleDialog({ open, rule, onClose, onSave, saving, onDele
   }
 
   function handleAddNotifyTarget() {
+    if (!nextAvailableNotifyTarget) return;
+    const updated = [...notifyTargetsList, { ...nextAvailableNotifyTarget, notifyOn: "both" }];
     setDraft((prev) => ({
       ...prev,
       actions: {
         ...prev.actions,
-        notifyTargets: [
-          ...(prev.actions?.notifyTargets || []),
-          {
-            type: "council",
-            entityName: "Academic Council",
-            label: "Academic Council",
-          },
-        ],
+        notifyTargets: updated,
       },
     }));
   }
 
   function handleRemoveNotifyTarget(index) {
-    setDraft((prev) => {
-      const updated = [...(prev.actions?.notifyTargets || [])];
-      updated.splice(index, 1);
-      return {
-        ...prev,
-        actions: {
-          ...prev.actions,
-          notifyTargets: updated,
-        },
-      };
-    });
+    const updated = notifyTargetsList.filter((_, idx) => idx !== index);
+    setDraft((prev) => ({
+      ...prev,
+      actions: {
+        ...prev.actions,
+        notifyTargets: updated,
+      },
+    }));
   }
 
-  function handleUpdateNotifyTarget(index, patch) {
-    setDraft((prev) => {
-      const updated = [...(prev.actions?.notifyTargets || [])];
-      updated[index] = { ...updated[index], ...patch };
-      return {
-        ...prev,
-        actions: {
-          ...prev.actions,
-          notifyTargets: updated,
-        },
-      };
+  function handleNotifyTableChange(rowIndex, newTableKey) {
+    const updated = computeTableChangeForList(notifyTargetsList, rowIndex, newTableKey, {
+      notifyOn: "both",
     });
+    setDraft((prev) => ({
+      ...prev,
+      actions: {
+        ...prev.actions,
+        notifyTargets: updated,
+      },
+    }));
   }
 
-  function handleTogglePreset(preset) {
-    const list = draft.actions?.notifyTargets || [];
-    const exists = list.some(
-      (t) =>
-        (preset.entityName && t.entityName === preset.entityName) ||
-        (preset.columnKey && t.columnKey === preset.columnKey) ||
-        (preset.field && t.field === preset.field)
-    );
-    if (exists) {
-      const filtered = list.filter(
-        (t) =>
-          !(
-            (preset.entityName && t.entityName === preset.entityName) ||
-            (preset.columnKey && t.columnKey === preset.columnKey) ||
-            (preset.field && t.field === preset.field)
-          )
-      );
-      setDraft((prev) => ({
-        ...prev,
-        actions: { ...prev.actions, notifyTargets: filtered },
-      }));
-    } else {
-      setDraft((prev) => ({
-        ...prev,
-        actions: { ...prev.actions, notifyTargets: [...list, { ...preset }] },
-      }));
-    }
+  function handleNotifyColumnChange(rowIndex, newColKey) {
+    const updated = [...notifyTargetsList];
+    updated[rowIndex] = { ...updated[rowIndex], column: newColKey };
+    setDraft((prev) => ({
+      ...prev,
+      actions: {
+        ...prev.actions,
+        notifyTargets: updated,
+      },
+    }));
+  }
+
+  function handleNotifyTimingChange(rowIndex, notifyOn) {
+    const updated = [...notifyTargetsList];
+    updated[rowIndex] = { ...updated[rowIndex], notifyOn };
+    setDraft((prev) => ({
+      ...prev,
+      actions: {
+        ...prev.actions,
+        notifyTargets: updated,
+      },
+    }));
   }
 
   function handleSubmit(e) {
@@ -1076,6 +1080,14 @@ export default function RuleDialog({ open, rule, onClose, onSave, saving, onDele
         multiUserPolicy: a.multiUserPolicy || "any",
       }));
 
+    const notifyTargetsToSave = notifyTargetsList
+      .filter((t) => t && t.table && t.column)
+      .map((t) => ({
+        table: t.table,
+        column: t.column,
+        notifyOn: t.notifyOn || "both",
+      }));
+
     const ruleToSave = {
       ...draft,
       priority: Number(draft.priority) || 100,
@@ -1087,6 +1099,7 @@ export default function RuleDialog({ open, rule, onClose, onSave, saving, onDele
         approvers: approversToSave,
         approverTable: approversToSave[0]?.table || "",
         approverColumn: approversToSave[0]?.column || "",
+        notifyTargets: notifyTargetsToSave,
       },
     };
 
@@ -1523,168 +1536,126 @@ export default function RuleDialog({ open, rule, onClose, onSave, saving, onDele
         <div className="border border-slate-200 rounded-lg p-4 bg-slate-50 space-y-3">
           <div className="flex items-center justify-between border-b border-slate-200 pb-2">
             <div>
-              <h4 className="text-sm font-semibold text-slate-800">Informed / CC List (Notification Targets)</h4>
-              <p className="text-xs text-slate-500">Who receives informational notification when this leave is applied or approved</p>
+              <h4 className="text-sm font-semibold text-slate-800">
+                Informed / CC List (Notification Targets) ({notifyTargetsList.length})
+              </h4>
+              <p className="text-xs text-slate-500">
+                Select table & user reference column (supports direct & indirect entity chains) and when to notify.
+              </p>
             </div>
             <Button
               size="sm"
               variant="outline"
               type="button"
               onClick={handleAddNotifyTarget}
+              disabled={!nextAvailableNotifyTarget}
+              title={
+                !nextAvailableNotifyTarget
+                  ? "All available user reference attributes are already added"
+                  : "Add CC target"
+              }
             >
               + Add CC Target
             </Button>
           </div>
 
-          {/* Quick Presets */}
-          <div className="flex flex-wrap items-center gap-1.5 py-1">
-            <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wide mr-1">Quick Add:</span>
-            {NOTIFY_PRESETS.map((preset) => {
-              const exists = (draft.actions?.notifyTargets || []).some(
-                (t) =>
-                  (preset.entityName && t.entityName === preset.entityName) ||
-                  (preset.columnKey && t.columnKey === preset.columnKey) ||
-                  (preset.field && t.field === preset.field)
-              );
-              return (
-                <button
-                  type="button"
-                  key={preset.label}
-                  onClick={() => handleTogglePreset(preset)}
-                  className={`text-xs px-2 py-0.5 rounded-full border transition-colors ${
-                    exists
-                      ? "bg-indigo-100 border-indigo-400 text-indigo-700 font-semibold"
-                      : "bg-white border-slate-300 text-slate-600 hover:bg-slate-100"
-                  }`}
-                >
-                  {exists ? "✓ " : "+ "}
-                  {preset.label}
-                </button>
-              );
-            })}
-          </div>
-
           {/* List of configured notify targets */}
-          {(draft.actions?.notifyTargets || []).length === 0 ? (
-            <p className="text-xs text-slate-400 italic py-1">No additional users/councils to inform for this rule.</p>
+          {notifyTargetsList.length === 0 ? (
+            <p className="text-xs text-slate-400 italic py-1">
+              No additional CC recipients configured for this rule.
+            </p>
           ) : (
-            <div className="space-y-2 pt-1">
-              {(draft.actions?.notifyTargets || []).map((target, tIdx) => (
-                <div
-                  key={tIdx}
-                  className="flex flex-wrap items-center gap-2 bg-white p-2.5 rounded-lg border border-slate-200 shadow-2xs"
-                >
-                  <div className="w-48">
-                    <Select
-                      id={`notify-type-${tIdx}`}
-                      className="text-xs"
-                      value={target.type || "council"}
-                      options={NOTIFY_TARGET_TYPES}
-                      onChange={(e) => handleUpdateNotifyTarget(tIdx, { type: e.target.value })}
-                    />
-                  </div>
+            <div className="space-y-2.5 pt-1">
+              {notifyTargetsList.map((target, tIdx) => {
+                const colOpts = getAvailableColumnsForList(notifyTargetsList, target.table, tIdx);
+                const selectedCol = tablesWithUserRefCols[target.table]?.columns?.find(
+                  (c) => c.value === target.column
+                );
 
-                  {target.type === "council" && (
-                    <div className="flex-1 min-w-[180px]">
-                      <TextInput
-                        id={`notify-council-${tIdx}`}
-                        placeholder="e.g. Academic Council, Executive Council"
-                        value={target.entityName || ""}
-                        onChange={(e) =>
-                          handleUpdateNotifyTarget(tIdx, {
-                            entityName: e.target.value,
-                            label: e.target.value,
-                          })
-                        }
-                      />
-                    </div>
-                  )}
-
-                  {target.type === "entity_incharge" && (
-                    <div className="flex flex-1 items-center gap-2 min-w-[200px]">
-                      <div className="w-36">
-                        <Select
-                          id={`notify-entity-type-${tIdx}`}
-                          className="text-xs"
-                          value={target.entityTypeKey || "center"}
-                          options={[
-                            { value: "center", label: "Center" },
-                            { value: "project", label: "Project" },
-                            { value: "programme", label: "Programme" },
-                          ]}
-                          onChange={(e) =>
-                            handleUpdateNotifyTarget(tIdx, {
-                              entityTypeKey: e.target.value,
-                              columnKey: `${e.target.value}_incharge`,
-                            })
-                          }
-                        />
-                      </div>
-                      <div className="flex-1">
-                        <TextInput
-                          id={`notify-incharge-${tIdx}`}
-                          placeholder="incharge column key (e.g. center_in_charge)"
-                          value={target.columnKey || ""}
-                          onChange={(e) =>
-                            handleUpdateNotifyTarget(tIdx, {
-                              columnKey: e.target.value,
-                              label: `${target.entityTypeKey} Incharge`,
-                            })
-                          }
-                        />
-                      </div>
-                    </div>
-                  )}
-
-                  {target.type === "user_relation" && (
-                    <div className="flex-1 min-w-[180px]">
-                      <Select
-                        id={`notify-user-rel-${tIdx}`}
-                        className="text-xs"
-                        value={target.field || "reports_to"}
-                        options={
-                          userRefOptions.length > 0
-                            ? userRefOptions
-                            : [{ value: "reports_to", label: "Co-Ordinator / Supervisor (reports_to)" }]
-                        }
-                        onChange={(e) =>
-                          handleUpdateNotifyTarget(tIdx, {
-                            field: e.target.value,
-                            label: "Supervisor",
-                          })
-                        }
-                      />
-                    </div>
-                  )}
-
-                  {target.type === "direct_user" && (
-                    <div className="flex-1 min-w-[180px]">
-                      <TextInput
-                        id={`notify-user-id-${tIdx}`}
-                        placeholder="User ID (e.g. 1)"
-                        value={target.userId || ""}
-                        onChange={(e) =>
-                          handleUpdateNotifyTarget(tIdx, {
-                            userId: e.target.value,
-                            label: `User #${e.target.value}`,
-                          })
-                        }
-                      />
-                    </div>
-                  )}
-
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    type="button"
-                    className="text-rose-500 hover:text-rose-700 hover:bg-rose-50 px-2 py-1"
-                    onClick={() => handleRemoveNotifyTarget(tIdx)}
-                    title="Remove CC Target"
+                return (
+                  <div
+                    key={tIdx}
+                    className="bg-white p-3 rounded-lg border border-slate-200 shadow-2xs space-y-2.5"
                   >
-                    ✕
-                  </Button>
-                </div>
-              ))}
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <span className="text-[11px] font-bold text-slate-700 bg-slate-100 border border-slate-200 rounded px-2.5 py-1 min-w-[68px] text-center">
+                        CC #{tIdx + 1}
+                      </span>
+
+                      {/* Table */}
+                      <div className="w-48">
+                        <Select
+                          id={`notify-table-${tIdx}`}
+                          className="text-xs"
+                          value={target.table}
+                          options={allTableOptions}
+                          onChange={(e) => handleNotifyTableChange(tIdx, e.target.value)}
+                        />
+                      </div>
+
+                      {/* User Reference Column */}
+                      <div className="flex-1 min-w-[180px]">
+                        <Select
+                          id={`notify-column-${tIdx}`}
+                          className="text-xs"
+                          value={target.column}
+                          options={
+                            colOpts.length > 0
+                              ? colOpts.map((c) => ({
+                                  value: c.value,
+                                  label: `${c.label} ${c.allowMultiple ? "(Multiple Users)" : "(Single User)"}`,
+                                }))
+                              : [{ value: "", label: "No available columns" }]
+                          }
+                          onChange={(e) => handleNotifyColumnChange(tIdx, e.target.value)}
+                          disabled={colOpts.length === 0}
+                        />
+                      </div>
+
+                      {/* Mode Badge */}
+                      {selectedCol && (
+                        <span
+                          className={`text-[10px] font-semibold px-2 py-1 rounded border whitespace-nowrap ${
+                            selectedCol.allowMultiple
+                              ? "bg-purple-50 text-purple-700 border-purple-200"
+                              : "bg-emerald-50 text-emerald-700 border-emerald-200"
+                          }`}
+                        >
+                          {selectedCol.allowMultiple ? "Multiple Users" : "Single User"}
+                        </span>
+                      )}
+
+                      {/* Remove Button */}
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        type="button"
+                        className="text-rose-500 hover:text-rose-700 hover:bg-rose-50 px-2.5 py-1"
+                        onClick={() => handleRemoveNotifyTarget(tIdx)}
+                        title="Remove CC Target"
+                      >
+                        ✕
+                      </Button>
+                    </div>
+
+                    {/* Notification Timing Selector */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 text-xs">
+                      <span className="text-[11px] text-slate-500 font-medium">
+                        Send notification when:
+                      </span>
+                      <div className="w-56">
+                        <Select
+                          id={`notify-timing-${tIdx}`}
+                          className="text-xs"
+                          value={target.notifyOn || "both"}
+                          options={NOTIFY_TIMING_OPTIONS}
+                          onChange={(e) => handleNotifyTimingChange(tIdx, e.target.value)}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>

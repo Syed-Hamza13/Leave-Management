@@ -6,6 +6,7 @@ import { useMetadata } from "../features/metadata/MetadataContext.js";
 import { usePermissions } from "../features/permissions/PermissionsContext.js";
 
 import Button from "../components/ui/Button.jsx";
+import NotificationBell from "../components/ui/NotificationBell.jsx";
 import PageHeader from "../components/ui/PageHeader.jsx";
 import { Skeleton } from "../components/ui/LoadingState.jsx";
 
@@ -353,20 +354,24 @@ function AppShell() {
       </aside>
 
       <div className="flex h-full min-w-0 flex-1 flex-col overflow-hidden">
-        <div className="sticky top-0 z-20 flex h-14 shrink-0 items-center gap-3 border-b border-line bg-surface px-4 md:hidden">
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => setMenuOpen((open) => !open)}
-            aria-expanded={menuOpen}
-            aria-controls="app-navigation"
-          >
-            Menu
-          </Button>
+        <div className="sticky top-0 z-20 flex h-14 shrink-0 items-center justify-between gap-3 border-b border-line bg-surface px-4 md:hidden">
+          <div className="flex min-w-0 items-center gap-3">
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => setMenuOpen((open) => !open)}
+              aria-expanded={menuOpen}
+              aria-controls="app-navigation"
+            >
+              Menu
+            </Button>
 
-          <span className="truncate text-sm font-semibold text-ink">
-            Leave Management
-          </span>
+            <span className="truncate text-sm font-semibold text-ink">
+              Leave Management
+            </span>
+          </div>
+
+          <NotificationBell />
         </div>
 
         {heading ? (
@@ -375,9 +380,14 @@ function AppShell() {
               breadcrumb={heading.breadcrumb}
               title={heading.title}
               description={heading.description}
+              actions={<NotificationBell />}
             />
           </div>
-        ) : null}
+        ) : (
+          <div className="hidden shrink-0 items-center justify-end border-b border-line bg-surface px-6 py-2.5 md:flex">
+            <NotificationBell />
+          </div>
+        )}
 
         <main
           id="main-content"

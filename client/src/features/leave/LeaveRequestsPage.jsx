@@ -7,7 +7,6 @@ import DataTable from "../../components/ui/DataTable.jsx";
 import EmptyState from "../../components/ui/EmptyState.jsx";
 import { LoadingState } from "../../components/ui/LoadingState.jsx";
 import Modal from "../../components/ui/Modal.jsx";
-import PageHeader from "../../components/ui/PageHeader.jsx";
 import Textarea from "../../components/ui/Textarea.jsx";
 import { useToast } from "../../components/ui/ToastContext.js";
 import useAsyncData from "../../hooks/useAsyncData.js";
@@ -151,15 +150,19 @@ export default function LeaveRequestsPage() {
       return;
     }
 
+    const nextStatus = outcome.data?.data?.status;
     toast.success(
       action === "approve"
-        ? "Leave request approved and balance ledger deducted."
+        ? nextStatus === "Pending Approval"
+          ? "Approval recorded. Forwarded to remaining approvers."
+          : "Leave request approved and balance ledger deducted."
         : "Leave request has been rejected."
     );
     setReviewDialog(null);
     setRemarks("");
     reloadPending();
     reloadMy();
+    window.dispatchEvent(new CustomEvent("notifications:refresh"));
   }
 
   async function handleCancelRequest() {
@@ -337,6 +340,21 @@ export default function LeaveRequestsPage() {
         const steps = val.approval_steps || [];
         const currentStepIdx = val.current_step || 0;
         const currentStep = steps[currentStepIdx];
+        if (val.approval_mode === "parallel" && steps.length > 1) {
+          const completedCount = steps.filter((s) => s.status === "approved").length;
+          return (
+            <div className="text-xs space-y-1">
+              <span className="font-bold text-indigo-700 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded text-[11px]">
+                Parallel ({completedCount}/{steps.length} done)
+              </span>
+              {row.myStepOrder && (
+                <p className="text-[11px] text-slate-500 font-medium leading-tight">
+                  {steps[row.myStepOrder - 1]?.label || `Approver #${row.myStepOrder}`}
+                </p>
+              )}
+            </div>
+          );
+        }
         if (steps.length > 1 && currentStep) {
           return (
             <div className="text-xs space-y-1">
@@ -497,8 +515,11 @@ export default function LeaveRequestsPage() {
             <p className="text-sm text-slate-600">
               {reviewDialog.action === "approve" ? (
                 reviewDialog.request?.values?.approval_steps?.length > 1 &&
-                (reviewDialog.request?.values?.current_step || 0) + 1 <
-                  reviewDialog.request?.values?.approval_steps?.length ? (
+                reviewDialog.request?.values?.approval_mode === "parallel" ? (
+                  `Are you sure you want to record your parallel approval for ${reviewDialog.request?.applicant?.name}? If other parallel approvers are still pending, the request will await their approval before final deduction.`
+                ) : reviewDialog.request?.values?.approval_steps?.length > 1 &&
+                  (reviewDialog.request?.values?.current_step || 0) + 1 <
+                    reviewDialog.request?.values?.approval_steps?.length ? (
                   `Are you sure you want to approve Step ${(reviewDialog.request?.values?.current_step || 0) + 1} of ${reviewDialog.request?.values?.approval_steps?.length} for ${reviewDialog.request?.applicant?.name}? This will advance the application to the next approver in the chain.`
                 ) : (
                   `Are you sure you want to grant final approval for this request of ${reviewDialog.request?.values?.days} day(s) for ${reviewDialog.request?.applicant?.name}? This will complete the approval chain and deduct the days from their leave balance ledger.`

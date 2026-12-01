@@ -128,6 +128,7 @@ export default function ApplyLeaveDialog({ open, onClose, onSaved }) {
         : "Leave application submitted for approval."
     );
     onSaved?.(outcome.result?.data);
+    window.dispatchEvent(new CustomEvent("notifications:refresh"));
     onClose();
   }
 

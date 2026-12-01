@@ -43,6 +43,12 @@ export async function saveHolidays(executor, holidays, actorUserId) {
 export const DEFAULT_LEAVE_SETTINGS = {
   waitingMessageTemplate:
     "Waiting for {approver} ({step}) to approve first.\nYou cannot approve or reject until previous steps are completed.",
+  ccRequestTitleTemplate: "Leave Request Submitted: {applicant}",
+  ccRequestMessageTemplate:
+    "{applicant} applied for {days} day(s) of {leaveType} ({startDate} to {endDate}). Status: {status}.",
+  ccApprovalTitleTemplate: "Leave Approved: {applicant}",
+  ccApprovalMessageTemplate:
+    "{applicant}'s {leaveType} request for {days} day(s) ({startDate} to {endDate}) has been approved by {approver}.",
 };
 
 export async function findLeaveSettings() {

@@ -220,3 +220,9 @@ export const leave = {
   getSettings: () => api("/leave/settings"),
   saveSettings: (payload) => post("/leave/settings", payload),
 };
+
+export const notifications = {
+  list: (params) => api(`/notifications${toQuery(params)}`),
+  markRead: (notificationId) => patch(`/notifications/${notificationId}/read`),
+  markAllRead: () => post("/notifications/read-all"),
+};

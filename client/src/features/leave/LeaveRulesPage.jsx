@@ -8,6 +8,7 @@ import { LoadingState } from "../../components/ui/LoadingState.jsx";
 import Modal from "../../components/ui/Modal.jsx";
 import SearchInput from "../../components/ui/SearchInput.jsx";
 import Select from "../../components/ui/Select.jsx";
+import TextInput from "../../components/ui/TextInput.jsx";
 import Textarea from "../../components/ui/Textarea.jsx";
 import { useToast } from "../../components/ui/ToastContext.js";
 import useAsyncData from "../../hooks/useAsyncData.js";
@@ -18,6 +19,26 @@ import RuleDialog from "./RuleDialog.jsx";
 
 const DEFAULT_WAITING_TEMPLATE =
   "Waiting for {approver} ({step}) to approve first.\nYou cannot approve or reject until previous steps are completed.";
+
+const DEFAULT_CC_REQUEST_TITLE = "Leave Request Submitted: {applicant}";
+const DEFAULT_CC_REQUEST_MESSAGE =
+  "{applicant} applied for {days} day(s) of {leaveType} ({startDate} to {endDate}). Status: {status}.";
+
+const DEFAULT_CC_APPROVAL_TITLE = "Leave Approved: {applicant}";
+const DEFAULT_CC_APPROVAL_MESSAGE =
+  "{applicant}'s {leaveType} request for {days} day(s) ({startDate} to {endDate}) has been approved by {approver}.";
+
+const CC_PLACEHOLDERS = [
+  { tag: "{applicant}", desc: "Applicant full name" },
+  { tag: "{leaveType}", desc: "Leave type (e.g. Privilege Leave)" },
+  { tag: "{startDate}", desc: "Leave start date" },
+  { tag: "{endDate}", desc: "Leave end date" },
+  { tag: "{days}", desc: "Total calculated leave days" },
+  { tag: "{status}", desc: "Current status" },
+  { tag: "{reason}", desc: "Leave reason" },
+  { tag: "{approver}", desc: "Approver name(s)" },
+  { tag: "{ruleName}", desc: "Matched leave rule name" },
+];
 
 export default function LeaveRulesPage() {
   const toast = useToast();
@@ -30,6 +51,10 @@ export default function LeaveRulesPage() {
   const [actionsMenuOpen, setActionsMenuOpen] = useState(false);
   const [workflowSettingsOpen, setWorkflowSettingsOpen] = useState(false);
   const [waitingMessageTemplate, setWaitingMessageTemplate] = useState(DEFAULT_WAITING_TEMPLATE);
+  const [ccRequestTitleTemplate, setCcRequestTitleTemplate] = useState(DEFAULT_CC_REQUEST_TITLE);
+  const [ccRequestMessageTemplate, setCcRequestMessageTemplate] = useState(DEFAULT_CC_REQUEST_MESSAGE);
+  const [ccApprovalTitleTemplate, setCcApprovalTitleTemplate] = useState(DEFAULT_CC_APPROVAL_TITLE);
+  const [ccApprovalMessageTemplate, setCcApprovalMessageTemplate] = useState(DEFAULT_CC_APPROVAL_MESSAGE);
   const [settingsLoading, setSettingsLoading] = useState(false);
 
   const {
@@ -45,14 +70,19 @@ export default function LeaveRulesPage() {
     setSettingsLoading(true);
     try {
       const res = await leaveApi.getSettings();
-      if (res?.data?.waitingMessageTemplate) {
-        setWaitingMessageTemplate(res.data.waitingMessageTemplate);
-      } else {
-        setWaitingMessageTemplate(DEFAULT_WAITING_TEMPLATE);
-      }
+      const s = res?.data || {};
+      setWaitingMessageTemplate(s.waitingMessageTemplate || DEFAULT_WAITING_TEMPLATE);
+      setCcRequestTitleTemplate(s.ccRequestTitleTemplate || DEFAULT_CC_REQUEST_TITLE);
+      setCcRequestMessageTemplate(s.ccRequestMessageTemplate || DEFAULT_CC_REQUEST_MESSAGE);
+      setCcApprovalTitleTemplate(s.ccApprovalTitleTemplate || DEFAULT_CC_APPROVAL_TITLE);
+      setCcApprovalMessageTemplate(s.ccApprovalMessageTemplate || DEFAULT_CC_APPROVAL_MESSAGE);
     } catch (err) {
       console.error("Failed to load settings:", err);
       setWaitingMessageTemplate(DEFAULT_WAITING_TEMPLATE);
+      setCcRequestTitleTemplate(DEFAULT_CC_REQUEST_TITLE);
+      setCcRequestMessageTemplate(DEFAULT_CC_REQUEST_MESSAGE);
+      setCcApprovalTitleTemplate(DEFAULT_CC_APPROVAL_TITLE);
+      setCcApprovalMessageTemplate(DEFAULT_CC_APPROVAL_MESSAGE);
     } finally {
       setSettingsLoading(false);
     }
@@ -62,6 +92,10 @@ export default function LeaveRulesPage() {
     const outcome = await saveRuleMutation(() =>
       leaveApi.saveSettings({
         waitingMessageTemplate: waitingMessageTemplate.trim() || DEFAULT_WAITING_TEMPLATE,
+        ccRequestTitleTemplate: ccRequestTitleTemplate.trim() || DEFAULT_CC_REQUEST_TITLE,
+        ccRequestMessageTemplate: ccRequestMessageTemplate.trim() || DEFAULT_CC_REQUEST_MESSAGE,
+        ccApprovalTitleTemplate: ccApprovalTitleTemplate.trim() || DEFAULT_CC_APPROVAL_TITLE,
+        ccApprovalMessageTemplate: ccApprovalMessageTemplate.trim() || DEFAULT_CC_APPROVAL_MESSAGE,
       })
     );
     if (!outcome.ok) {
@@ -540,14 +574,32 @@ export default function LeaveRulesPage() {
                       <span className="font-medium">{rule.actions?.slaHours ?? 48} Hours</span>
                     </p>
                     {rule.actions?.notifyTargets && rule.actions.notifyTargets.length > 0 && (
-                      <p>
-                        <span className="text-slate-500">Information To (CC): </span>
-                        <span className="font-medium text-slate-800">
-                          {rule.actions.notifyTargets
-                            .map((t) => t.entityName || t.columnKey || t.field || t.type)
-                            .join(", ")}
-                        </span>
-                      </p>
+                      <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                        <span className="text-slate-500">Information To (CC):</span>
+                        {rule.actions.notifyTargets.map((t, tIdx) => {
+                          const timingLabel =
+                            t.notifyOn === "on_request"
+                              ? "On Request"
+                              : t.notifyOn === "on_approval"
+                                ? "On Approval"
+                                : "Request & Approval";
+                          return (
+                            <span
+                              key={tIdx}
+                              className="inline-flex items-center gap-1 bg-white border border-slate-200 px-2 py-0.5 rounded text-[11px] font-medium text-slate-800"
+                            >
+                              <span>
+                                {t.table && t.column
+                                  ? `${t.table} → ${t.column}`
+                                  : t.entityName || t.columnKey || t.field || t.type}
+                              </span>
+                              <span className="text-[10px] text-indigo-700 bg-indigo-50 px-1 rounded">
+                                {timingLabel}
+                              </span>
+                            </span>
+                          );
+                        })}
+                      </div>
                     )}
                   </div>
                 </div>
@@ -694,6 +746,168 @@ export default function LeaveRulesPage() {
                           .replace(/{step}/g, "Step 1: Center In-Charge")
                           .replace(/{stepNumber}/g, "1")}
                       </p>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Informed / CC Notification Content Templates Section */}
+                <div className="p-4 rounded-lg bg-slate-50 border border-slate-200 space-y-4">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <h4 className="text-sm font-semibold text-slate-900 flex items-center gap-1.5">
+                        <span>🔔 Informed / CC Notification Content</span>
+                        <span className="text-[11px] font-normal px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-700">
+                          Bell Notifications
+                        </span>
+                      </h4>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        Customize notification titles & messages sent to Informed / CC recipients at request or final approval.
+                      </p>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCcRequestTitleTemplate(DEFAULT_CC_REQUEST_TITLE);
+                        setCcRequestMessageTemplate(DEFAULT_CC_REQUEST_MESSAGE);
+                        setCcApprovalTitleTemplate(DEFAULT_CC_APPROVAL_TITLE);
+                        setCcApprovalMessageTemplate(DEFAULT_CC_APPROVAL_MESSAGE);
+                      }}
+                      className="text-xs font-semibold text-indigo-600 hover:text-indigo-800 underline hover:no-underline"
+                    >
+                      Reset CC Defaults
+                    </button>
+                  </div>
+
+                  {/* At Leave Request Template */}
+                  <div className="p-3 bg-white rounded-md border border-slate-200 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-semibold text-slate-800">
+                        1. On Leave Request Submission
+                      </span>
+                      <span className="text-[10px] font-medium px-2 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200">
+                        Trigger: At Leave Request
+                      </span>
+                    </div>
+
+                    <TextInput
+                      id="cc-req-title"
+                      label="Notification Title"
+                      value={ccRequestTitleTemplate}
+                      onChange={(e) => setCcRequestTitleTemplate(e.target.value)}
+                      placeholder={DEFAULT_CC_REQUEST_TITLE}
+                    />
+
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">
+                        Notification Message
+                      </label>
+                      <Textarea
+                        rows={2}
+                        value={ccRequestMessageTemplate}
+                        onChange={(e) => setCcRequestMessageTemplate(e.target.value)}
+                        placeholder={DEFAULT_CC_REQUEST_MESSAGE}
+                        className="font-mono text-xs leading-relaxed"
+                      />
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1 text-[11px]">
+                      <span className="text-slate-500 mr-1">Insert:</span>
+                      {CC_PLACEHOLDERS.map((item) => (
+                        <button
+                          key={`req-${item.tag}`}
+                          type="button"
+                          title={item.desc}
+                          onClick={() => setCcRequestMessageTemplate((prev) => `${prev} ${item.tag}`)}
+                          className="px-1.5 py-0.5 rounded font-mono bg-slate-50 border border-slate-300 text-slate-700 hover:bg-indigo-50 hover:border-indigo-300 hover:text-indigo-700"
+                        >
+                          {item.tag}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* At Final Approval Template */}
+                  <div className="p-3 bg-white rounded-md border border-slate-200 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-semibold text-slate-800">
+                        2. On Final Leave Approval
+                      </span>
+                      <span className="text-[10px] font-medium px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
+                        Trigger: At Final Approval
+                      </span>
+                    </div>
+
+                    <TextInput
+                      id="cc-app-title"
+                      label="Notification Title"
+                      value={ccApprovalTitleTemplate}
+                      onChange={(e) => setCcApprovalTitleTemplate(e.target.value)}
+                      placeholder={DEFAULT_CC_APPROVAL_TITLE}
+                    />
+
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">
+                        Notification Message
+                      </label>
+                      <Textarea
+                        rows={2}
+                        value={ccApprovalMessageTemplate}
+                        onChange={(e) => setCcApprovalMessageTemplate(e.target.value)}
+                        placeholder={DEFAULT_CC_APPROVAL_MESSAGE}
+                        className="font-mono text-xs leading-relaxed"
+                      />
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1 text-[11px]">
+                      <span className="text-slate-500 mr-1">Insert:</span>
+                      {CC_PLACEHOLDERS.map((item) => (
+                        <button
+                          key={`app-${item.tag}`}
+                          type="button"
+                          title={item.desc}
+                          onClick={() => setCcApprovalMessageTemplate((prev) => `${prev} ${item.tag}`)}
+                          className="px-1.5 py-0.5 rounded font-mono bg-slate-50 border border-slate-300 text-slate-700 hover:bg-indigo-50 hover:border-indigo-300 hover:text-indigo-700"
+                        >
+                          {item.tag}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Live Notification Box Preview */}
+                  <div className="pt-2 border-t border-slate-200">
+                    <span className="block text-[11px] font-semibold text-slate-600 uppercase tracking-wider mb-1.5">
+                      Live Notification Bell Preview (Approval Example)
+                    </span>
+                    <div className="bg-white rounded-lg p-3 border border-slate-200 shadow-xs flex items-start gap-2.5 max-w-md">
+                      <span className="mt-1.5 h-2 w-2 rounded-full bg-indigo-600 shrink-0" />
+                      <div className="min-w-0 space-y-0.5">
+                        <p className="text-xs font-semibold text-slate-900">
+                          {ccApprovalTitleTemplate
+                            .replace(/{applicant}/g, "User1 User1")
+                            .replace(/{leaveType}/g, "Privilege Leave")
+                            .replace(/{startDate}/g, "2026-12-03")
+                            .replace(/{endDate}/g, "2026-12-05")
+                            .replace(/{days}/g, "3")
+                            .replace(/{status}/g, "Approved")
+                            .replace(/{reason}/g, "Family function")
+                            .replace(/{approver}/g, "Dr. Arvind Sharma")
+                            .replace(/{ruleName}/g, "Programme Staff: 1 to 6 Days")}
+                        </p>
+                        <p className="text-xs text-slate-600 leading-relaxed">
+                          {ccApprovalMessageTemplate
+                            .replace(/{applicant}/g, "User1 User1")
+                            .replace(/{leaveType}/g, "Privilege Leave")
+                            .replace(/{startDate}/g, "2026-12-03")
+                            .replace(/{endDate}/g, "2026-12-05")
+                            .replace(/{days}/g, "3")
+                            .replace(/{status}/g, "Approved")
+                            .replace(/{reason}/g, "Family function")
+                            .replace(/{approver}/g, "Dr. Arvind Sharma")
+                            .replace(/{ruleName}/g, "Programme Staff: 1 to 6 Days")}
+                        </p>
+                      </div>
                     </div>
                   </div>
                 </div>

@@ -28,6 +28,7 @@ import { createUserRoutes } from "./modules/users/user.routes.js";
 import { createSettingsRoutes } from "./modules/settings/settings.routes.js";
 import { createSectionRoutes } from "./modules/sections/sectionConfig.routes.js";
 import { createLeaveRoutes } from "./modules/leave/leave.routes.js";
+import { createNotificationRoutes } from "./modules/notifications/notifications.routes.js";
 
 export function createApp() {
   const app = express();
@@ -76,6 +77,7 @@ export function createApp() {
   app.use("/api/v1/organization", createOrganizationRoutes());
   app.use("/api/v1/sections", createSectionRoutes());
   app.use("/api/v1/leave", createLeaveRoutes());
+  app.use("/api/v1/notifications", createNotificationRoutes());
 
   app.use(notFound);
   app.use(errorHandler);

@@ -19,10 +19,14 @@ import {
 } from "./leave.calculator.js";
 import { findMatchingRule } from "./leave.ruleEvaluator.js";
 import {
-  loadActiveEntitiesWithProfiles,
+  loadRoutingGraph,
   resolveApprovers,
   resolveNotifyTargets,
 } from "./leave.routingResolver.js";
+import {
+  dispatchNotifications,
+  renderNotificationTemplate,
+} from "../notifications/notifications.service.js";
 import {
   checkLeaveBalance,
   deductLeaveBalance,
@@ -220,7 +224,7 @@ export async function previewLeaveRequest({
   });
 
   const rules = await findLeaveRules();
-  const entities = await loadActiveEntitiesWithProfiles();
+  const graph = await loadRoutingGraph();
 
   const requestData = {
     days: durationInfo.calculatedDays,
@@ -234,20 +238,32 @@ export async function previewLeaveRequest({
   const matchedRule = findMatchingRule(rules, { requestData, applicant });
 
   const approverInfo = matchedRule
-    ? await resolveApprovers(matchedRule.actions, { applicant, entities })
+    ? await resolveApprovers(matchedRule.actions, { applicant, graph })
     : { requiresApproval: true, approverUserIds: [], approverLabel: "Standard Approval" };
 
-  const notifyUserIds = matchedRule
-    ? resolveNotifyTargets(matchedRule.actions.notifyTargets, { applicant, entities })
-    : [];
+  const rawNotifyTargets = matchedRule?.actions?.notifyTargets || [];
+  const [notifyUserIds, notifyOnRequestUserIds, notifyOnApprovalUserIds] = matchedRule
+    ? await Promise.all([
+        resolveNotifyTargets(rawNotifyTargets, { applicant, graph, eventType: null }),
+        resolveNotifyTargets(rawNotifyTargets, { applicant, graph, eventType: "on_request" }),
+        resolveNotifyTargets(rawNotifyTargets, { applicant, graph, eventType: "on_approval" }),
+      ])
+    : [[], [], []];
 
   return {
+    applicant: {
+      id: applicant.id,
+      fullName: applicant.fullName || applicant.email || `User #${applicant.id}`,
+      email: applicant.email,
+    },
     duration: durationInfo,
     notice: noticeInfo,
     balance: balanceInfo,
     matchedRule: matchedRule ? { id: matchedRule.id, name: matchedRule.name } : null,
     approval: approverInfo,
     notifyUserIds,
+    notifyOnRequestUserIds,
+    notifyOnApprovalUserIds,
   };
 }
 
@@ -307,8 +323,25 @@ export async function submitLeaveRequest({
     assigned_approvers: activeApprovers,
     all_approver_ids: preview.approval.approverUserIds || [],
     notified_users: preview.notifyUserIds,
+    notify_on_request_users: preview.notifyOnRequestUserIds,
+    notify_on_approval_users: preview.notifyOnApprovalUserIds,
     rule_id: preview.matchedRule?.id || null,
+    rule_name: preview.matchedRule?.name || null,
     approver_remarks: null,
+  };
+
+  const leaveSettings = await findLeaveSettings();
+  const activeStepNames = preview.approval.steps?.[0]?.approverNamesText || preview.approval.approverLabel || "Approver";
+  const templateVars = {
+    applicant: preview.applicant?.fullName || `User #${applicantId}`,
+    leaveType,
+    startDate: preview.duration.startDate,
+    endDate: preview.duration.endDate,
+    days: preview.duration.calculatedDays,
+    status: initialStatus,
+    reason: reason || "—",
+    approver: initialStatus === "Approved" ? "Auto-Approved" : activeStepNames,
+    ruleName: preview.matchedRule?.name || "Standard Rule",
   };
 
   const createdId = await withTransaction(async (conn) => {
@@ -330,6 +363,41 @@ export async function submitLeaveRequest({
         days: preview.duration.calculatedDays,
         session: effectiveSession,
         actorUserId: actorUserId ?? applicantId,
+      });
+
+      const autoApproveCcUsers = Array.from(
+        new Set([...(preview.notifyOnApprovalUserIds || []), ...(preview.notifyOnRequestUserIds || [])])
+      );
+      if (autoApproveCcUsers.length > 0) {
+        const titleTpl = leaveSettings.ccApprovalTitleTemplate || DEFAULT_LEAVE_SETTINGS.ccApprovalTitleTemplate;
+        const msgTpl = leaveSettings.ccApprovalMessageTemplate || DEFAULT_LEAVE_SETTINGS.ccApprovalMessageTemplate;
+        await dispatchNotifications(conn, {
+          userIds: autoApproveCcUsers,
+          title: renderNotificationTemplate(titleTpl, templateVars),
+          message: renderNotificationTemplate(msgTpl, templateVars),
+          category: "leave_cc",
+          eventType: "on_approval",
+          entityType: "leave_requests",
+          entityId: insertId,
+          linkUrl: "/leave/requests",
+          metadata: { leaveRequestId: insertId, applicantId, leaveType, status: initialStatus },
+          createdBy: actorUserId ?? applicantId,
+        });
+      }
+    } else if ((preview.notifyOnRequestUserIds || []).length > 0) {
+      const titleTpl = leaveSettings.ccRequestTitleTemplate || DEFAULT_LEAVE_SETTINGS.ccRequestTitleTemplate;
+      const msgTpl = leaveSettings.ccRequestMessageTemplate || DEFAULT_LEAVE_SETTINGS.ccRequestMessageTemplate;
+      await dispatchNotifications(conn, {
+        userIds: preview.notifyOnRequestUserIds,
+        title: renderNotificationTemplate(titleTpl, templateVars),
+        message: renderNotificationTemplate(msgTpl, templateVars),
+        category: "leave_cc",
+        eventType: "on_request",
+        entityType: "leave_requests",
+        entityId: insertId,
+        linkUrl: "/leave/requests",
+        metadata: { leaveRequestId: insertId, applicantId, leaveType, status: initialStatus },
+        createdBy: actorUserId ?? applicantId,
       });
     }
 
@@ -393,85 +461,78 @@ export async function approveLeaveRequest({ requestId, remarks = "", actorUserId
 
   // If multi-step approval workflow is configured
   if (steps.length > 0) {
-    const currentStep = steps[currentStepIdx];
-    if (!currentStep) {
-      throw badRequest("Invalid approval step state.");
-    }
-
-    const currentStepUserIds = (currentStep.userIds || []).map(Number);
-
-    // In sequential mode, verify actor belongs to the current active step
-    if (approvalMode === "sequential") {
-      if (!currentStepUserIds.includes(actorIdNum)) {
-        const isFutureApprover = steps.slice(currentStepIdx + 1).some(
-          (s) => s.userIds && s.userIds.map(Number).includes(actorIdNum)
-        );
-        if (isFutureApprover) {
-          throw badRequest(
-            `Cannot approve yet. Waiting for Step ${currentStepIdx + 1} (${currentStep.label || "previous approver"}) to approve first.`
-          );
-        }
-        throw forbidden("You are not authorized to approve at this stage of the approval chain.");
-      }
-    }
-
-    // Record approval for current step
-    if (!Array.isArray(currentStep.approvedBy)) {
-      currentStep.approvedBy = [];
-    }
-    if (!currentStep.approvedBy.includes(actorIdNum)) {
-      currentStep.approvedBy.push(actorIdNum);
-    }
-
-    // Record audit trail in approval history
     if (!Array.isArray(values.approval_history)) {
       values.approval_history = [];
     }
-    values.approval_history.push({
-      step: currentStepIdx + 1,
-      stepLabel: currentStep.label,
-      actorUserId: actorIdNum,
-      action: "Approved",
-      remarks,
-      at: new Date().toISOString(),
-    });
 
-    // Check step completion condition
-    const policy = currentStep.multiUserPolicy || "any";
-    let isStepComplete = false;
+    if (approvalMode === "parallel") {
+      // Parallel mode: actor approves all unapproved steps they belong to
+      const matchingSteps = steps.filter(
+        (s) =>
+          (s.userIds || []).map(Number).includes(actorIdNum) &&
+          s.status !== "approved" &&
+          !(s.approvedBy || []).map(Number).includes(actorIdNum)
+      );
 
-    if (policy === "all") {
-      const allApproved =
-        currentStepUserIds.length > 0 &&
-        currentStepUserIds.every((id) => currentStep.approvedBy.includes(Number(id)));
-      if (allApproved) {
-        currentStep.status = "approved";
-        isStepComplete = true;
-      } else {
-        currentStep.status = "partially_approved";
-        const remaining = currentStepUserIds.filter(
-          (id) => !currentStep.approvedBy.includes(Number(id))
+      if (matchingSteps.length === 0) {
+        const isAnyApprover = steps.some((s) =>
+          (s.userIds || []).map(Number).includes(actorIdNum)
         );
-        values.assigned_approvers = remaining;
-        values.assigned_approver = remaining[0] || null;
+        if (isAnyApprover) {
+          throw badRequest("You have already approved this leave request.");
+        }
+        throw forbidden("You are not authorized to approve this leave request.");
       }
-    } else {
-      // "any": single user approval completes this step
-      currentStep.status = "approved";
-      isStepComplete = true;
-    }
 
-    // If step completed:
-    if (isStepComplete) {
-      const nextStepIdx = currentStepIdx + 1;
+      for (const step of matchingSteps) {
+        if (!Array.isArray(step.approvedBy)) {
+          step.approvedBy = [];
+        }
+        if (!step.approvedBy.includes(actorIdNum)) {
+          step.approvedBy.push(actorIdNum);
+        }
 
-      // Are there more steps in sequential chain?
-      if (approvalMode === "sequential" && nextStepIdx < steps.length) {
-        values.current_step = nextStepIdx;
-        const nextStep = steps[nextStepIdx];
-        nextStep.status = "pending";
-        values.assigned_approvers = nextStep.userIds || [];
-        values.assigned_approver = nextStep.userIds?.[0] || null;
+        const stepUserIds = (step.userIds || []).map(Number);
+        const policy = step.multiUserPolicy || "any";
+
+        if (policy === "all") {
+          const allApproved =
+            stepUserIds.length > 0 &&
+            stepUserIds.every((id) => step.approvedBy.includes(Number(id)));
+          step.status = allApproved ? "approved" : "partially_approved";
+        } else {
+          step.status = "approved";
+        }
+
+        values.approval_history.push({
+          step: step.stepOrder || steps.indexOf(step) + 1,
+          stepLabel: step.label,
+          actorUserId: actorIdNum,
+          action: "Approved",
+          remarks,
+          at: new Date().toISOString(),
+        });
+      }
+
+      const activeSteps = steps.filter((s) => (s.userIds || []).length > 0);
+      const allStepsApproved =
+        activeSteps.length > 0 && activeSteps.every((s) => s.status === "approved");
+
+      if (!allStepsApproved) {
+        const remainingApprovers = [];
+        for (const s of steps) {
+          if (s.status === "approved") continue;
+          const uids = (s.userIds || []).map(Number);
+          const approvedBySet = new Set((s.approvedBy || []).map(Number));
+          for (const uid of uids) {
+            if (!approvedBySet.has(uid)) {
+              remainingApprovers.push(uid);
+            }
+          }
+        }
+        const uniqueRemaining = Array.from(new Set(remainingApprovers));
+        values.assigned_approvers = uniqueRemaining;
+        values.assigned_approver = uniqueRemaining[0] || null;
         values.approver_remarks = remarks;
 
         await withTransaction(async (conn) => {
@@ -486,9 +547,8 @@ export async function approveLeaveRequest({ requestId, remarks = "", actorUserId
             entityType: "table_records",
             entityId: requestId,
             summary: {
-              completedStep: currentStepIdx + 1,
-              nextStep: nextStepIdx + 1,
-              nextApprovers: nextStep.userIds,
+              approvalMode: "parallel",
+              remainingApprovers: uniqueRemaining,
               remarks,
             },
             actorUserId,
@@ -498,42 +558,149 @@ export async function approveLeaveRequest({ requestId, remarks = "", actorUserId
         return {
           id: requestId,
           status: "Pending Approval",
-          stepCompleted: true,
-          currentStep: nextStepIdx + 1,
+          stepCompleted: false,
           totalSteps: steps.length,
           values,
         };
       }
     } else {
-      // Step partially approved (waiting for other users in this step)
-      await withTransaction(async (conn) => {
-        await conn.execute(
-          `UPDATE table_records SET data = ?, updated_by = ? WHERE id = ?`,
-          [stringifyJsonColumn(values), actorUserId, requestId]
-        );
+      // Sequential mode
+      const currentStep = steps[currentStepIdx];
+      if (!currentStep) {
+        throw badRequest("Invalid approval step state.");
+      }
 
-        await recordAudit({
-          connection: conn,
-          action: "leave.request.step_partial_approve",
-          entityType: "table_records",
-          entityId: requestId,
-          summary: {
-            step: currentStepIdx + 1,
-            approvedBy: currentStep.approvedBy,
-            remarks,
-          },
-          actorUserId,
-        });
+      const currentStepUserIds = (currentStep.userIds || []).map(Number);
+
+      if (!currentStepUserIds.includes(actorIdNum)) {
+        const isFutureApprover = steps.slice(currentStepIdx + 1).some(
+          (s) => s.userIds && s.userIds.map(Number).includes(actorIdNum)
+        );
+        if (isFutureApprover) {
+          throw badRequest(
+            `Cannot approve yet. Waiting for Step ${currentStepIdx + 1} (${currentStep.label || "previous approver"}) to approve first.`
+          );
+        }
+        throw forbidden("You are not authorized to approve at this stage of the approval chain.");
+      }
+
+      // Record approval for current step
+      if (!Array.isArray(currentStep.approvedBy)) {
+        currentStep.approvedBy = [];
+      }
+      if (currentStep.approvedBy.includes(actorIdNum)) {
+        throw badRequest("You have already approved this step.");
+      }
+      currentStep.approvedBy.push(actorIdNum);
+
+      values.approval_history.push({
+        step: currentStepIdx + 1,
+        stepLabel: currentStep.label,
+        actorUserId: actorIdNum,
+        action: "Approved",
+        remarks,
+        at: new Date().toISOString(),
       });
 
-      return {
-        id: requestId,
-        status: "Pending Approval",
-        stepCompleted: false,
-        currentStep: currentStepIdx + 1,
-        totalSteps: steps.length,
-        values,
-      };
+      // Check step completion condition
+      const policy = currentStep.multiUserPolicy || "any";
+      let isStepComplete = false;
+
+      if (policy === "all") {
+        const allApproved =
+          currentStepUserIds.length > 0 &&
+          currentStepUserIds.every((id) => currentStep.approvedBy.includes(Number(id)));
+        if (allApproved) {
+          currentStep.status = "approved";
+          isStepComplete = true;
+        } else {
+          currentStep.status = "partially_approved";
+          const remaining = currentStepUserIds.filter(
+            (id) => !currentStep.approvedBy.includes(Number(id))
+          );
+          values.assigned_approvers = remaining;
+          values.assigned_approver = remaining[0] || null;
+        }
+      } else {
+        // "any": single user approval completes this step
+        currentStep.status = "approved";
+        isStepComplete = true;
+      }
+
+      // If step completed:
+      if (isStepComplete) {
+        const nextStepIdx = currentStepIdx + 1;
+
+        // Are there more steps in sequential chain?
+        if (nextStepIdx < steps.length) {
+          values.current_step = nextStepIdx;
+          const nextStep = steps[nextStepIdx];
+          nextStep.status = "pending";
+          values.assigned_approvers = nextStep.userIds || [];
+          values.assigned_approver = nextStep.userIds?.[0] || null;
+          values.approver_remarks = remarks;
+
+          await withTransaction(async (conn) => {
+            await conn.execute(
+              `UPDATE table_records SET data = ?, updated_by = ? WHERE id = ?`,
+              [stringifyJsonColumn(values), actorUserId, requestId]
+            );
+
+            await recordAudit({
+              connection: conn,
+              action: "leave.request.step_approve",
+              entityType: "table_records",
+              entityId: requestId,
+              summary: {
+                completedStep: currentStepIdx + 1,
+                nextStep: nextStepIdx + 1,
+                nextApprovers: nextStep.userIds,
+                remarks,
+              },
+              actorUserId,
+            });
+          });
+
+          return {
+            id: requestId,
+            status: "Pending Approval",
+            stepCompleted: true,
+            currentStep: nextStepIdx + 1,
+            totalSteps: steps.length,
+            values,
+          };
+        }
+      } else {
+        // Step partially approved (waiting for other users in this step)
+        await withTransaction(async (conn) => {
+          await conn.execute(
+            `UPDATE table_records SET data = ?, updated_by = ? WHERE id = ?`,
+            [stringifyJsonColumn(values), actorUserId, requestId]
+          );
+
+          await recordAudit({
+            connection: conn,
+            action: "leave.request.step_partial_approve",
+            entityType: "table_records",
+            entityId: requestId,
+            summary: {
+              step: currentStepIdx + 1,
+              approvedBy: currentStep.approvedBy,
+              remarks,
+            },
+            actorUserId,
+          });
+        });
+
+        return {
+          id: requestId,
+          status: "Pending Approval",
+          stepCompleted: false,
+          currentStep: currentStepIdx + 1,
+          totalSteps: steps.length,
+          values,
+        };
+      }
     }
   }
 
@@ -544,6 +711,61 @@ export async function approveLeaveRequest({ requestId, remarks = "", actorUserId
     approver_remarks: remarks,
     approved_by: actorUserId,
     approved_at: new Date().toISOString(),
+  };
+
+  // Resolve CC recipients for final approval notification
+  let ccOnApprovalUserIds = Array.isArray(values.notify_on_approval_users)
+    ? [...values.notify_on_approval_users]
+    : [];
+  let matchedRuleName = values.rule_name || "Standard Rule";
+  try {
+    if (values.rule_id) {
+      const rules = await findLeaveRules();
+      const matchedRule = rules.find((r) => r.id === values.rule_id);
+      if (matchedRule) {
+        matchedRuleName = matchedRule.name || matchedRuleName;
+        if (Array.isArray(matchedRule.actions?.notifyTargets)) {
+          const applicantUser = await loadApplicantUser(Number(values.applicant));
+          const graph = await loadRoutingGraph();
+          ccOnApprovalUserIds = await resolveNotifyTargets(matchedRule.actions.notifyTargets, {
+            applicant: applicantUser,
+            graph,
+            eventType: "on_approval",
+          });
+        }
+      }
+    }
+  } catch (err) {
+    console.warn("Could not dynamically re-resolve CC approval targets:", err.message);
+  }
+
+  let applicantName = `User #${values.applicant}`;
+  let actorName = `User #${actorUserId}`;
+  try {
+    const [uRows] = await db.execute(
+      `SELECT id, first_name, last_name, email FROM users WHERE id IN (?, ?)`,
+      [Number(values.applicant), Number(actorUserId)]
+    );
+    for (const u of uRows) {
+      const display = `${u.first_name || ""} ${u.last_name || ""}`.trim() || u.email || `User #${u.id}`;
+      if (Number(u.id) === Number(values.applicant)) applicantName = display;
+      if (Number(u.id) === Number(actorUserId)) actorName = display;
+    }
+  } catch (err) {
+    console.warn("Could not load user names for approval CC notification:", err.message);
+  }
+
+  const leaveSettings = await findLeaveSettings();
+  const approvalVars = {
+    applicant: applicantName,
+    leaveType: values.leave_type,
+    startDate: values.start_date,
+    endDate: values.end_date,
+    days: values.days,
+    status: "Approved",
+    reason: values.reason || "—",
+    approver: actorName,
+    ruleName: matchedRuleName,
   };
 
   await withTransaction(async (conn) => {
@@ -560,6 +782,28 @@ export async function approveLeaveRequest({ requestId, remarks = "", actorUserId
       session: values.session,
       actorUserId,
     });
+
+    if (ccOnApprovalUserIds.length > 0) {
+      const titleTpl = leaveSettings.ccApprovalTitleTemplate || DEFAULT_LEAVE_SETTINGS.ccApprovalTitleTemplate;
+      const msgTpl = leaveSettings.ccApprovalMessageTemplate || DEFAULT_LEAVE_SETTINGS.ccApprovalMessageTemplate;
+      await dispatchNotifications(conn, {
+        userIds: ccOnApprovalUserIds,
+        title: renderNotificationTemplate(titleTpl, approvalVars),
+        message: renderNotificationTemplate(msgTpl, approvalVars),
+        category: "leave_cc",
+        eventType: "on_approval",
+        entityType: "leave_requests",
+        entityId: requestId,
+        linkUrl: "/leave/requests",
+        metadata: {
+          leaveRequestId: requestId,
+          applicantId: values.applicant,
+          leaveType: values.leave_type,
+          status: "Approved",
+        },
+        createdBy: actorUserId,
+      });
+    }
 
     await recordAudit({
       connection: conn,
@@ -599,13 +843,15 @@ export async function rejectLeaveRequest({ requestId, remarks = "", actorUserId 
   const approvalMode = values.approval_mode || "sequential";
   const actorIdNum = Number(actorUserId);
 
+  let rejectedStepNumber = currentStepIdx + 1;
+
   if (steps.length > 0) {
-    const currentStep = steps[currentStepIdx];
-    if (!currentStep) {
-      throw badRequest("Invalid approval step state.");
-    }
-    const currentStepUserIds = (currentStep.userIds || []).map(Number);
     if (approvalMode === "sequential") {
+      const currentStep = steps[currentStepIdx];
+      if (!currentStep) {
+        throw badRequest("Invalid approval step state.");
+      }
+      const currentStepUserIds = (currentStep.userIds || []).map(Number);
       if (!currentStepUserIds.includes(actorIdNum)) {
         const isFutureApprover = steps.slice(currentStepIdx + 1).some(
           (s) => s.userIds && s.userIds.map(Number).includes(actorIdNum)
@@ -617,18 +863,30 @@ export async function rejectLeaveRequest({ requestId, remarks = "", actorUserId 
         }
         throw forbidden("You are not authorized to decide at this stage of the approval chain.");
       }
+      currentStep.status = "rejected";
+    } else {
+      const actorStepIdx = steps.findIndex(
+        (s) => s.status !== "approved" && (s.userIds || []).map(Number).includes(actorIdNum)
+      );
+      if (actorStepIdx < 0) {
+        const isAnyApprover = steps.some((s) =>
+          (s.userIds || []).map(Number).includes(actorIdNum)
+        );
+        if (isAnyApprover) {
+          throw badRequest("You have already completed your approval step for this request.");
+        }
+        throw forbidden("You are not authorized to reject this leave request.");
+      }
+      steps[actorStepIdx].status = "rejected";
+      rejectedStepNumber = actorStepIdx + 1;
     }
-  }
-
-  if (steps[currentStepIdx]) {
-    steps[currentStepIdx].status = "rejected";
   }
 
   if (!Array.isArray(values.approval_history)) {
     values.approval_history = [];
   }
   values.approval_history.push({
-    step: currentStepIdx + 1,
+    step: rejectedStepNumber,
     actorUserId: actorIdNum,
     action: "Rejected",
     remarks,
@@ -806,12 +1064,6 @@ export async function listPendingApprovals(userId, { page = 1, pageSize = 20 } =
 
   const whereClause = `WHERE ${conditions.join(" AND ")}`;
 
-  const [countRows] = await db.execute(
-    `SELECT COUNT(*) AS total FROM table_records r ${whereClause}`,
-    params
-  );
-  const total = Number(countRows[0]?.total || 0);
-
   const [rows] = await db.execute(
     `
       SELECT
@@ -828,9 +1080,8 @@ export async function listPendingApprovals(userId, { page = 1, pageSize = 20 } =
       LEFT JOIN users u ON u.id = CAST(JSON_UNQUOTE(JSON_EXTRACT(r.data, '$.applicant')) AS UNSIGNED)
       ${whereClause}
       ORDER BY r.id ASC
-      LIMIT ? OFFSET ?
     `,
-    [...params, String(pageSize), String(offset)]
+    params
   );
 
   // Collect all user IDs mentioned in steps across all returned rows to ensure user names are resolved
@@ -868,104 +1119,127 @@ export async function listPendingApprovals(userId, { page = 1, pageSize = 20 } =
 
   const userIdNum = Number(userId);
 
-  const items = parsedRows.map(({ r, values, steps }) => {
-    const currentStepIdx = Number(values.current_step) || 0;
-    const approvalMode = values.approval_mode || "sequential";
+  const filteredItems = parsedRows
+    .map(({ r, values, steps }) => {
+      const currentStepIdx = Number(values.current_step) || 0;
+      const approvalMode = values.approval_mode || "sequential";
+      const history = Array.isArray(values.approval_history) ? values.approval_history : [];
 
-    let canAct = true;
-    let waitingMessage = null;
-    let myStepOrder = null;
-    const currentStepOrder = currentStepIdx + 1;
+      let canAct = true;
+      let waitingMessage = null;
+      let myStepOrder = null;
+      const currentStepOrder = currentStepIdx + 1;
 
-    if (steps.length > 0) {
-      // Find which step(s) include the current user
-      const myStepIndices = [];
-      steps.forEach((step, idx) => {
-        const uids = (step.userIds || []).map(Number);
-        if (uids.includes(userIdNum)) {
-          myStepIndices.push(idx);
-        }
-      });
-
-      if (myStepIndices.length > 0) {
-        myStepOrder = myStepIndices[0] + 1;
-
-        if (approvalMode === "sequential") {
-          const currentStep = steps[currentStepIdx] || {};
-          const currentStepUserIds = (currentStep.userIds || []).map(Number);
-
-          if (myStepIndices.includes(currentStepIdx)) {
-            // Current active step!
-            const approvedBy = (currentStep.approvedBy || []).map(Number);
-            if (approvedBy.includes(userIdNum)) {
-              canAct = false;
-              waitingMessage =
-                "You have already approved this step. Waiting for other step approvers.";
-            } else {
-              canAct = true;
-            }
-          } else if (Math.min(...myStepIndices) > currentStepIdx) {
-            // Current user is in a future step in the chain!
-            canAct = false;
-
-            // Resolve name(s) of the active approver whose turn it is
-            let approverName = currentStep.approverNamesText;
-            if (!approverName && currentStepUserIds.length > 0) {
-              approverName = currentStepUserIds
-                .map((id) => userNameMap.get(id))
-                .filter(Boolean)
-                .join(", ");
-            }
-            if (!approverName) {
-              approverName = currentStep.label || `Step ${currentStepOrder} Approver`;
-            }
-
-            const stepLabel = currentStep.label || `Step ${currentStepOrder}`;
-
-            // Replace template placeholders
-            waitingMessage = waitingTemplate
-              .replace(/{approver}/g, approverName)
-              .replace(/{step}/g, stepLabel)
-              .replace(/{stepNumber}/g, String(currentStepOrder));
-          } else if (Math.max(...myStepIndices) < currentStepIdx) {
-            // Current user already acted in an earlier step
-            canAct = false;
-            waitingMessage =
-              "You have already completed your approval step for this request.";
+      if (steps.length > 0) {
+        // Find which step(s) include the current user
+        const myStepIndices = [];
+        steps.forEach((step, idx) => {
+          const uids = (step.userIds || []).map(Number);
+          if (uids.includes(userIdNum)) {
+            myStepIndices.push(idx);
           }
-        } else {
-          // Parallel mode
-          const allMyStepsApproved = myStepIndices.every((idx) => {
-            const s = steps[idx];
-            return (s.approvedBy || []).map(Number).includes(userIdNum);
-          });
-          if (allMyStepsApproved) {
-            canAct = false;
-            waitingMessage = "You have already approved this request.";
+        });
+
+        if (myStepIndices.length > 0) {
+          if (approvalMode === "sequential") {
+            const remainingMyStepIndices = myStepIndices.filter((idx) => {
+              const s = steps[idx];
+              const approvedBy = (s.approvedBy || []).map(Number);
+              return idx >= currentStepIdx && s.status !== "approved" && !approvedBy.includes(userIdNum);
+            });
+
+            // Exclude request for this user once their approval step(s) are completed
+            if (remainingMyStepIndices.length === 0) {
+              return null;
+            }
+
+            const nextMyStepIdx = remainingMyStepIndices[0];
+            myStepOrder = nextMyStepIdx + 1;
+
+            if (nextMyStepIdx === currentStepIdx) {
+              canAct = true;
+            } else {
+              // Current user is in a future step in the chain
+              canAct = false;
+              const currentStep = steps[currentStepIdx] || {};
+              const currentStepUserIds = (currentStep.userIds || []).map(Number);
+              const approvedInCurrent = new Set((currentStep.approvedBy || []).map(Number));
+              const pendingCurrentUserIds = currentStepUserIds.filter(
+                (id) => !approvedInCurrent.has(id)
+              );
+              const targetUserIds =
+                pendingCurrentUserIds.length > 0 ? pendingCurrentUserIds : currentStepUserIds;
+
+              let approverName =
+                targetUserIds
+                  .map((id) => userNameMap.get(id))
+                  .filter(Boolean)
+                  .join(", ") || currentStep.approverNamesText;
+              if (!approverName) {
+                approverName = currentStep.label || `Step ${currentStepOrder} Approver`;
+              }
+
+              const stepLabel = currentStep.label || `Step ${currentStepOrder}`;
+
+              waitingMessage = waitingTemplate
+                .replace(/{approver}/g, approverName)
+                .replace(/{step}/g, stepLabel)
+                .replace(/{stepNumber}/g, String(currentStepOrder));
+            }
           } else {
+            // Parallel mode: exclude once user has approved all their assigned steps
+            const remainingMyStepIndices = myStepIndices.filter((idx) => {
+              const s = steps[idx];
+              const approvedBy = (s.approvedBy || []).map(Number);
+              return s.status !== "approved" && !approvedBy.includes(userIdNum);
+            });
+
+            if (remainingMyStepIndices.length === 0) {
+              return null;
+            }
+
+            myStepOrder = remainingMyStepIndices[0] + 1;
             canAct = true;
           }
+        } else {
+          // User matched via direct fallback assignment without a matching step entry
+          const alreadyActed = history.some(
+            (h) => Number(h.actorUserId) === userIdNum && h.action === "Approved"
+          );
+          if (alreadyActed) {
+            return null;
+          }
+        }
+      } else {
+        const alreadyActed = history.some(
+          (h) => Number(h.actorUserId) === userIdNum && h.action === "Approved"
+        );
+        if (alreadyActed) {
+          return null;
         }
       }
-    }
 
-    return {
-      id: Number(r.id),
-      tableId: Number(r.table_id),
-      values,
-      canAct,
-      waitingMessage,
-      myStepOrder,
-      currentStepOrder,
-      applicant: {
-        id: values.applicant,
-        name: `${r.applicant_first_name || ""} ${r.applicant_last_name || ""}`.trim(),
-        email: r.applicant_email,
-      },
-      createdAt: r.created_at,
-      updatedAt: r.updated_at,
-    };
-  });
+      return {
+        id: Number(r.id),
+        tableId: Number(r.table_id),
+        values,
+        canAct,
+        waitingMessage,
+        myStepOrder,
+        currentStepOrder,
+        applicant: {
+          id: values.applicant,
+          name: `${r.applicant_first_name || ""} ${r.applicant_last_name || ""}`.trim(),
+          email: r.applicant_email,
+        },
+        createdAt: r.created_at,
+        updatedAt: r.updated_at,
+      };
+    })
+    .filter(Boolean);
+
+  const total = filteredItems.length;
+  const items = filteredItems.slice(offset, offset + pageSize);
 
   return {
     items,
