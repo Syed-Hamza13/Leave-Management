@@ -10,20 +10,41 @@ import SearchInput from "../../components/ui/SearchInput.jsx";
 import Select from "../../components/ui/Select.jsx";
 import TextInput from "../../components/ui/TextInput.jsx";
 import Textarea from "../../components/ui/Textarea.jsx";
+import Toggle from "../../components/ui/Toggle.jsx";
 import { useToast } from "../../components/ui/ToastContext.js";
 import useAsyncData from "../../hooks/useAsyncData.js";
 import useMutation from "../../hooks/useMutation.js";
 import { errorMessage } from "../../services/errors.js";
 import { leave as leaveApi } from "../../services/resources.js";
-import {
-  DEFAULT_TIMEZONE,
-  TIMEZONE_OPTIONS,
-  formatFullDateTimeInTimezone,
-} from "../../lib/timezones.js";
 import RuleDialog from "./RuleDialog.jsx";
 
 const DEFAULT_WAITING_TEMPLATE =
   "Waiting for {approver} ({step}) to approve first.\nYou cannot approve or reject until previous steps are completed.";
+
+const DEFAULT_MY_STATUS_TEMPLATE = "Approved by: {approvedBy}\nAwaiting: {pendingWith}";
+const DEFAULT_MY_STATUS_INITIAL_TEMPLATE = "No approvals yet.\nAwaiting: {pendingWith}";
+
+const MY_STATUS_PLACEHOLDERS = [
+  { tag: "{approvedBy}", desc: "Names of approvers who approved so far" },
+  { tag: "{pendingWith}", desc: "Names of approvers currently pending" },
+  { tag: "{approvedCount}", desc: "Number of approvals received" },
+  { tag: "{totalApprovers}", desc: "Total approvers in workflow" },
+];
+
+const DEFAULT_APPROVER_NOTIF_TITLE = "Approval Needed: {applicant}";
+const DEFAULT_APPROVER_NOTIF_MESSAGE =
+  "{applicant} requested {days} day(s) of {leaveType} ({startDate} to {endDate}). Click to review & approve.";
+
+const APPROVER_NOTIF_PLACEHOLDERS = [
+  { tag: "{applicant}", desc: "Applicant full name" },
+  { tag: "{leaveType}", desc: "Leave type" },
+  { tag: "{startDate}", desc: "Start date" },
+  { tag: "{endDate}", desc: "End date" },
+  { tag: "{days}", desc: "Calculated days" },
+  { tag: "{reason}", desc: "Leave reason" },
+  { tag: "{step}", desc: "Current approval step name" },
+  { tag: "{ruleName}", desc: "Matched leave rule name" },
+];
 
 const DEFAULT_CC_REQUEST_TITLE = "Leave Request Submitted: {applicant}";
 const DEFAULT_CC_REQUEST_MESSAGE =
@@ -55,8 +76,21 @@ export default function LeaveRulesPage() {
   const [selectedRuleIds, setSelectedRuleIds] = useState(new Set());
   const [actionsMenuOpen, setActionsMenuOpen] = useState(false);
   const [workflowSettingsOpen, setWorkflowSettingsOpen] = useState(false);
-  const [timezone, setTimezone] = useState(DEFAULT_TIMEZONE);
   const [waitingMessageTemplate, setWaitingMessageTemplate] = useState(DEFAULT_WAITING_TEMPLATE);
+  const [resetConfirm, setResetConfirm] = useState(null); // { title, message, onApply }
+  const [resetConfirmChecked, setResetConfirmChecked] = useState(false);
+  const [myStatusTooltipEnabled, setMyStatusTooltipEnabled] = useState(true);
+  const [myStatusTooltipTemplate, setMyStatusTooltipTemplate] = useState(DEFAULT_MY_STATUS_TEMPLATE);
+  const [myStatusInitialTooltipTemplate, setMyStatusInitialTooltipTemplate] = useState(
+    DEFAULT_MY_STATUS_INITIAL_TEMPLATE
+  );
+  const [approverNotificationEnabled, setApproverNotificationEnabled] = useState(true);
+  const [approverNotificationTitleTemplate, setApproverNotificationTitleTemplate] = useState(
+    DEFAULT_APPROVER_NOTIF_TITLE
+  );
+  const [approverNotificationMessageTemplate, setApproverNotificationMessageTemplate] = useState(
+    DEFAULT_APPROVER_NOTIF_MESSAGE
+  );
   const [ccRequestTitleTemplate, setCcRequestTitleTemplate] = useState(DEFAULT_CC_REQUEST_TITLE);
   const [ccRequestMessageTemplate, setCcRequestMessageTemplate] = useState(DEFAULT_CC_REQUEST_MESSAGE);
   const [ccApprovalTitleTemplate, setCcApprovalTitleTemplate] = useState(DEFAULT_CC_APPROVAL_TITLE);
@@ -77,16 +111,32 @@ export default function LeaveRulesPage() {
     try {
       const res = await leaveApi.getSettings();
       const s = res?.data || {};
-      setTimezone(s.timezone || DEFAULT_TIMEZONE);
       setWaitingMessageTemplate(s.waitingMessageTemplate || DEFAULT_WAITING_TEMPLATE);
+      setMyStatusTooltipEnabled(s.myStatusTooltipEnabled !== false);
+      setMyStatusTooltipTemplate(s.myStatusTooltipTemplate || DEFAULT_MY_STATUS_TEMPLATE);
+      setMyStatusInitialTooltipTemplate(
+        s.myStatusInitialTooltipTemplate || DEFAULT_MY_STATUS_INITIAL_TEMPLATE
+      );
+      setApproverNotificationEnabled(s.approverNotificationEnabled !== false);
+      setApproverNotificationTitleTemplate(
+        s.approverNotificationTitleTemplate || DEFAULT_APPROVER_NOTIF_TITLE
+      );
+      setApproverNotificationMessageTemplate(
+        s.approverNotificationMessageTemplate || DEFAULT_APPROVER_NOTIF_MESSAGE
+      );
       setCcRequestTitleTemplate(s.ccRequestTitleTemplate || DEFAULT_CC_REQUEST_TITLE);
       setCcRequestMessageTemplate(s.ccRequestMessageTemplate || DEFAULT_CC_REQUEST_MESSAGE);
       setCcApprovalTitleTemplate(s.ccApprovalTitleTemplate || DEFAULT_CC_APPROVAL_TITLE);
       setCcApprovalMessageTemplate(s.ccApprovalMessageTemplate || DEFAULT_CC_APPROVAL_MESSAGE);
     } catch (err) {
       console.error("Failed to load settings:", err);
-      setTimezone(DEFAULT_TIMEZONE);
       setWaitingMessageTemplate(DEFAULT_WAITING_TEMPLATE);
+      setMyStatusTooltipEnabled(true);
+      setMyStatusTooltipTemplate(DEFAULT_MY_STATUS_TEMPLATE);
+      setMyStatusInitialTooltipTemplate(DEFAULT_MY_STATUS_INITIAL_TEMPLATE);
+      setApproverNotificationEnabled(true);
+      setApproverNotificationTitleTemplate(DEFAULT_APPROVER_NOTIF_TITLE);
+      setApproverNotificationMessageTemplate(DEFAULT_APPROVER_NOTIF_MESSAGE);
       setCcRequestTitleTemplate(DEFAULT_CC_REQUEST_TITLE);
       setCcRequestMessageTemplate(DEFAULT_CC_REQUEST_MESSAGE);
       setCcApprovalTitleTemplate(DEFAULT_CC_APPROVAL_TITLE);
@@ -96,11 +146,24 @@ export default function LeaveRulesPage() {
     }
   }
 
+  function openResetConfirm({ title, message, onApply }) {
+    setResetConfirmChecked(false);
+    setResetConfirm({ title, message, onApply });
+  }
+
   async function handleSaveSettings() {
     const outcome = await saveRuleMutation(() =>
       leaveApi.saveSettings({
-        timezone: timezone || DEFAULT_TIMEZONE,
         waitingMessageTemplate: waitingMessageTemplate.trim() || DEFAULT_WAITING_TEMPLATE,
+        myStatusTooltipEnabled: Boolean(myStatusTooltipEnabled),
+        myStatusTooltipTemplate: myStatusTooltipTemplate.trim() || DEFAULT_MY_STATUS_TEMPLATE,
+        myStatusInitialTooltipTemplate:
+          myStatusInitialTooltipTemplate.trim() || DEFAULT_MY_STATUS_INITIAL_TEMPLATE,
+        approverNotificationEnabled: Boolean(approverNotificationEnabled),
+        approverNotificationTitleTemplate:
+          approverNotificationTitleTemplate.trim() || DEFAULT_APPROVER_NOTIF_TITLE,
+        approverNotificationMessageTemplate:
+          approverNotificationMessageTemplate.trim() || DEFAULT_APPROVER_NOTIF_MESSAGE,
         ccRequestTitleTemplate: ccRequestTitleTemplate.trim() || DEFAULT_CC_REQUEST_TITLE,
         ccRequestMessageTemplate: ccRequestMessageTemplate.trim() || DEFAULT_CC_REQUEST_MESSAGE,
         ccApprovalTitleTemplate: ccApprovalTitleTemplate.trim() || DEFAULT_CC_APPROVAL_TITLE,
@@ -111,7 +174,6 @@ export default function LeaveRulesPage() {
       toast.danger(errorMessage(outcome.error, "Failed to save workflow settings."));
       return;
     }
-    window.dispatchEvent(new CustomEvent("notifications:refresh"));
     toast.success("Workflow settings updated successfully.");
     setWorkflowSettingsOpen(false);
   }
@@ -682,48 +744,6 @@ export default function LeaveRulesPage() {
               <LoadingState label="Loading workflow settings..." />
             ) : (
               <div className="space-y-5">
-                {/* Regional & Timezone Section */}
-                <div className="p-4 rounded-lg bg-slate-50 border border-slate-200 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <h4 className="text-sm font-semibold text-slate-900 flex items-center gap-1.5">
-                        <span>🕒 Display Timezone</span>
-                        <span className="text-[11px] font-normal px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700">
-                          Default: IST
-                        </span>
-                      </h4>
-                      <p className="text-xs text-slate-500 mt-0.5">
-                        Used to format notification timestamps and dates across the application.
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setTimezone(DEFAULT_TIMEZONE)}
-                      className="text-xs font-semibold text-indigo-600 hover:text-indigo-800 underline hover:no-underline"
-                    >
-                      Reset to IST
-                    </button>
-                  </div>
-
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3 items-end">
-                    <Select
-                      id="workflow-timezone"
-                      label="Application Timezone"
-                      value={timezone}
-                      options={TIMEZONE_OPTIONS}
-                      onChange={(e) => setTimezone(e.target.value)}
-                    />
-                    <div className="rounded-md border border-slate-200 bg-white px-3 py-2 text-xs text-slate-600">
-                      <span className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                        Current Time in Selected Zone
-                      </span>
-                      <span className="font-semibold text-slate-900">
-                        {formatFullDateTimeInTimezone(new Date(), timezone)}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-
                 {/* Sequential Approval Hover Message Section */}
                 <div className="p-4 rounded-lg bg-slate-50 border border-slate-200 space-y-3">
                   <div className="flex items-center justify-between">
@@ -741,7 +761,14 @@ export default function LeaveRulesPage() {
 
                     <button
                       type="button"
-                      onClick={() => setWaitingMessageTemplate(DEFAULT_WAITING_TEMPLATE)}
+                      onClick={() =>
+                        openResetConfirm({
+                          title: "Reset Waiting Tooltip to Default",
+                          message:
+                            "Are you sure you want to restore the sequential approver waiting tooltip message back to default?",
+                          onApply: () => setWaitingMessageTemplate(DEFAULT_WAITING_TEMPLATE),
+                        })
+                      }
                       className="text-xs font-semibold text-indigo-600 hover:text-indigo-800 underline hover:no-underline"
                     >
                       Reset to Default
@@ -802,6 +829,267 @@ export default function LeaveRulesPage() {
                   </div>
                 </div>
 
+                {/* My Applications Status Hover Info Section */}
+                <div className="p-4 rounded-lg bg-slate-50 border border-slate-200 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <h4 className="text-sm font-semibold text-slate-900 flex items-center gap-1.5">
+                        <span>📋 My Applications Status Hover Tooltip</span>
+                        <span
+                          className={`text-[11px] font-normal px-2 py-0.5 rounded-full ${
+                            myStatusTooltipEnabled
+                              ? "bg-emerald-100 text-emerald-700"
+                              : "bg-slate-200 text-slate-600"
+                          }`}
+                        >
+                          {myStatusTooltipEnabled ? "Enabled" : "Disabled"}
+                        </span>
+                      </h4>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        Show who has already approved the leave when an employee hovers over their Pending Approval status badge.
+                      </p>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        openResetConfirm({
+                          title: "Reset Status Hover Tooltip to Default",
+                          message:
+                            "Are you sure you want to reset the My Applications status hover tooltip templates back to default?",
+                          onApply: () => {
+                            setMyStatusTooltipEnabled(true);
+                            setMyStatusTooltipTemplate(DEFAULT_MY_STATUS_TEMPLATE);
+                            setMyStatusInitialTooltipTemplate(DEFAULT_MY_STATUS_INITIAL_TEMPLATE);
+                          },
+                        })
+                      }
+                      className="text-xs font-semibold text-indigo-600 hover:text-indigo-800 underline hover:no-underline shrink-0"
+                    >
+                      Reset Defaults
+                    </button>
+                  </div>
+
+                  <div className="rounded-md bg-white border border-slate-200 p-3">
+                    <Toggle
+                      id="my-status-tooltip-enabled"
+                      label="Enable hover tooltip on Pending Approval badge"
+                      hint="Turn off to hide approval progress details on hover in My Applications."
+                      checked={Boolean(myStatusTooltipEnabled)}
+                      onChange={(e) => setMyStatusTooltipEnabled(e.target.checked)}
+                    />
+                  </div>
+
+                  {myStatusTooltipEnabled && (
+                    <div className="space-y-3">
+                      <div className="p-3 bg-white rounded-md border border-slate-200 space-y-2">
+                        <label className="block text-xs font-medium text-slate-700">
+                          Message when at least one approver has approved
+                        </label>
+                        <Textarea
+                          rows={2}
+                          value={myStatusTooltipTemplate}
+                          onChange={(e) => setMyStatusTooltipTemplate(e.target.value)}
+                          placeholder={DEFAULT_MY_STATUS_TEMPLATE}
+                          className="font-mono text-xs leading-relaxed"
+                        />
+                        <div className="flex flex-wrap items-center gap-1 text-[11px]">
+                          <span className="text-slate-500 mr-1">Insert:</span>
+                          {MY_STATUS_PLACEHOLDERS.map((item) => (
+                            <button
+                              key={`mystatus-app-${item.tag}`}
+                              type="button"
+                              title={item.desc}
+                              onClick={() =>
+                                setMyStatusTooltipTemplate((prev) => `${prev} ${item.tag}`)
+                              }
+                              className="px-1.5 py-0.5 rounded font-mono bg-slate-50 border border-slate-300 text-slate-700 hover:bg-indigo-50 hover:border-indigo-300 hover:text-indigo-700"
+                            >
+                              {item.tag}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="p-3 bg-white rounded-md border border-slate-200 space-y-2">
+                        <label className="block text-xs font-medium text-slate-700">
+                          Message before any approval (0 approvals yet)
+                        </label>
+                        <Textarea
+                          rows={2}
+                          value={myStatusInitialTooltipTemplate}
+                          onChange={(e) => setMyStatusInitialTooltipTemplate(e.target.value)}
+                          placeholder={DEFAULT_MY_STATUS_INITIAL_TEMPLATE}
+                          className="font-mono text-xs leading-relaxed"
+                        />
+                        <div className="flex flex-wrap items-center gap-1 text-[11px]">
+                          <span className="text-slate-500 mr-1">Insert:</span>
+                          {MY_STATUS_PLACEHOLDERS.map((item) => (
+                            <button
+                              key={`mystatus-init-${item.tag}`}
+                              type="button"
+                              title={item.desc}
+                              onClick={() =>
+                                setMyStatusInitialTooltipTemplate((prev) => `${prev} ${item.tag}`)
+                              }
+                              className="px-1.5 py-0.5 rounded font-mono bg-slate-50 border border-slate-300 text-slate-700 hover:bg-indigo-50 hover:border-indigo-300 hover:text-indigo-700"
+                            >
+                              {item.tag}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="pt-1">
+                        <span className="block text-[11px] font-semibold text-slate-600 uppercase tracking-wider mb-1.5">
+                          Live Status Hover Tooltip Preview
+                        </span>
+                        <div className="bg-slate-900 text-white rounded-lg p-3 text-xs shadow-md border border-slate-700 max-w-md mx-auto text-center space-y-1">
+                          <div className="font-semibold text-amber-300 text-[11px] flex items-center justify-center gap-1">
+                            <span>✅ Approval Progress</span>
+                          </div>
+                          <p className="whitespace-pre-line text-slate-200 text-xs leading-relaxed">
+                            {myStatusTooltipTemplate
+                              .replace(/{approvedBy}/g, "Syed Hamza")
+                              .replace(/{pendingWith}/g, "User2 User2")
+                              .replace(/{approvedCount}/g, "1")
+                              .replace(/{totalApprovers}/g, "2")}
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Approver Pending Notification Section */}
+                <div className="p-4 rounded-lg bg-slate-50 border border-slate-200 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <h4 className="text-sm font-semibold text-slate-900 flex items-center gap-1.5">
+                        <span>🛡️ Approver Pending Notification</span>
+                        <span
+                          className={`text-[11px] font-normal px-2 py-0.5 rounded-full ${
+                            approverNotificationEnabled
+                              ? "bg-emerald-100 text-emerald-700"
+                              : "bg-slate-200 text-slate-600"
+                          }`}
+                        >
+                          {approverNotificationEnabled ? "Enabled" : "Disabled"}
+                        </span>
+                      </h4>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        Send a Bell alert strictly to active approver(s) when a leave awaits their decision. Clicking opens Pending My Approval.
+                      </p>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        openResetConfirm({
+                          title: "Reset Approver Notification to Default",
+                          message:
+                            "Are you sure you want to reset the Approver Pending Notification title and message back to default?",
+                          onApply: () => {
+                            setApproverNotificationEnabled(true);
+                            setApproverNotificationTitleTemplate(DEFAULT_APPROVER_NOTIF_TITLE);
+                            setApproverNotificationMessageTemplate(DEFAULT_APPROVER_NOTIF_MESSAGE);
+                          },
+                        })
+                      }
+                      className="text-xs font-semibold text-indigo-600 hover:text-indigo-800 underline hover:no-underline shrink-0"
+                    >
+                      Reset Defaults
+                    </button>
+                  </div>
+
+                  <div className="rounded-md bg-white border border-slate-200 p-3">
+                    <Toggle
+                      id="approver-notification-enabled"
+                      label="Enable Bell notification for Approvers"
+                      hint="Notifies only the active approver(s) whose decision is required; clicking takes them straight to Pending My Approval."
+                      checked={Boolean(approverNotificationEnabled)}
+                      onChange={(e) => setApproverNotificationEnabled(e.target.checked)}
+                    />
+                  </div>
+
+                  {approverNotificationEnabled && (
+                    <div className="space-y-3">
+                      <div className="p-3 bg-white rounded-md border border-slate-200 space-y-2.5">
+                        <TextInput
+                          id="approver-notif-title"
+                          label="Notification Title"
+                          value={approverNotificationTitleTemplate}
+                          onChange={(e) => setApproverNotificationTitleTemplate(e.target.value)}
+                          placeholder={DEFAULT_APPROVER_NOTIF_TITLE}
+                        />
+
+                        <div>
+                          <label className="block text-xs font-medium text-slate-700 mb-1">
+                            Notification Message
+                          </label>
+                          <Textarea
+                            rows={2}
+                            value={approverNotificationMessageTemplate}
+                            onChange={(e) => setApproverNotificationMessageTemplate(e.target.value)}
+                            placeholder={DEFAULT_APPROVER_NOTIF_MESSAGE}
+                            className="font-mono text-xs leading-relaxed"
+                          />
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1 text-[11px]">
+                          <span className="text-slate-500 mr-1">Insert:</span>
+                          {APPROVER_NOTIF_PLACEHOLDERS.map((item) => (
+                            <button
+                              key={`appr-notif-${item.tag}`}
+                              type="button"
+                              title={item.desc}
+                              onClick={() =>
+                                setApproverNotificationMessageTemplate((prev) => `${prev} ${item.tag}`)
+                              }
+                              className="px-1.5 py-0.5 rounded font-mono bg-slate-50 border border-slate-300 text-slate-700 hover:bg-indigo-50 hover:border-indigo-300 hover:text-indigo-700"
+                            >
+                              {item.tag}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="pt-1">
+                        <span className="block text-[11px] font-semibold text-slate-600 uppercase tracking-wider mb-1.5">
+                          Live Approver Notification Preview
+                        </span>
+                        <div className="bg-white rounded-lg p-3 border border-slate-200 shadow-xs flex items-start gap-2.5 max-w-md">
+                          <span className="mt-1.5 h-2 w-2 rounded-full bg-indigo-600 shrink-0" />
+                          <div className="min-w-0 space-y-0.5">
+                            <p className="text-xs font-semibold text-slate-900">
+                              {approverNotificationTitleTemplate
+                                .replace(/{applicant}/g, "User1 User1")
+                                .replace(/{leaveType}/g, "Privilege Leave")
+                                .replace(/{startDate}/g, "2026-12-03")
+                                .replace(/{endDate}/g, "2026-12-05")
+                                .replace(/{days}/g, "3")
+                                .replace(/{reason}/g, "Family function")
+                                .replace(/{step}/g, "Step 1: Center In-Charge")
+                                .replace(/{ruleName}/g, "Programme Staff: 1 to 6 Days")}
+                            </p>
+                            <p className="text-xs text-slate-600 leading-relaxed">
+                              {approverNotificationMessageTemplate
+                                .replace(/{applicant}/g, "User1 User1")
+                                .replace(/{leaveType}/g, "Privilege Leave")
+                                .replace(/{startDate}/g, "2026-12-03")
+                                .replace(/{endDate}/g, "2026-12-05")
+                                .replace(/{days}/g, "3")
+                                .replace(/{reason}/g, "Family function")
+                                .replace(/{step}/g, "Step 1: Center In-Charge")
+                                .replace(/{ruleName}/g, "Programme Staff: 1 to 6 Days")}
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
                 {/* Informed / CC Notification Content Templates Section */}
                 <div className="p-4 rounded-lg bg-slate-50 border border-slate-200 space-y-4">
                   <div className="flex items-center justify-between">
@@ -819,12 +1107,19 @@ export default function LeaveRulesPage() {
 
                     <button
                       type="button"
-                      onClick={() => {
-                        setCcRequestTitleTemplate(DEFAULT_CC_REQUEST_TITLE);
-                        setCcRequestMessageTemplate(DEFAULT_CC_REQUEST_MESSAGE);
-                        setCcApprovalTitleTemplate(DEFAULT_CC_APPROVAL_TITLE);
-                        setCcApprovalMessageTemplate(DEFAULT_CC_APPROVAL_MESSAGE);
-                      }}
+                      onClick={() =>
+                        openResetConfirm({
+                          title: "Reset CC Notification Templates to Default",
+                          message:
+                            "Are you sure you want to reset the Informed / CC request and approval notification titles & messages back to default?",
+                          onApply: () => {
+                            setCcRequestTitleTemplate(DEFAULT_CC_REQUEST_TITLE);
+                            setCcRequestMessageTemplate(DEFAULT_CC_REQUEST_MESSAGE);
+                            setCcApprovalTitleTemplate(DEFAULT_CC_APPROVAL_TITLE);
+                            setCcApprovalMessageTemplate(DEFAULT_CC_APPROVAL_MESSAGE);
+                          },
+                        })
+                      }
                       className="text-xs font-semibold text-indigo-600 hover:text-indigo-800 underline hover:no-underline"
                     >
                       Reset CC Defaults
@@ -972,28 +1267,94 @@ export default function LeaveRulesPage() {
                   </div>
                 </div>
 
-                <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-200">
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-200">
                   <Button
                     variant="secondary"
                     type="button"
-                    onClick={() => setWorkflowSettingsOpen(false)}
                     disabled={saving}
+                    onClick={() =>
+                      openResetConfirm({
+                        title: "Reset All Workflow & Notification Settings",
+                        message:
+                          "Are you sure you want to reset ALL workflow tooltips and CC notification templates back to default?",
+                        onApply: () => {
+                          setWaitingMessageTemplate(DEFAULT_WAITING_TEMPLATE);
+                          setMyStatusTooltipEnabled(true);
+                          setMyStatusTooltipTemplate(DEFAULT_MY_STATUS_TEMPLATE);
+                          setMyStatusInitialTooltipTemplate(DEFAULT_MY_STATUS_INITIAL_TEMPLATE);
+                          setApproverNotificationEnabled(true);
+                          setApproverNotificationTitleTemplate(DEFAULT_APPROVER_NOTIF_TITLE);
+                          setApproverNotificationMessageTemplate(DEFAULT_APPROVER_NOTIF_MESSAGE);
+                          setCcRequestTitleTemplate(DEFAULT_CC_REQUEST_TITLE);
+                          setCcRequestMessageTemplate(DEFAULT_CC_REQUEST_MESSAGE);
+                          setCcApprovalTitleTemplate(DEFAULT_CC_APPROVAL_TITLE);
+                          setCcApprovalMessageTemplate(DEFAULT_CC_APPROVAL_MESSAGE);
+                        },
+                      })
+                    }
                   >
-                    Cancel
+                    Reset All to Default
                   </Button>
-                  <Button
-                    variant="primary"
-                    type="button"
-                    loading={saving}
-                    onClick={handleSaveSettings}
-                  >
-                    Save Settings
-                  </Button>
+
+                  <div className="flex items-center gap-3">
+                    <Button
+                      variant="secondary"
+                      type="button"
+                      onClick={() => setWorkflowSettingsOpen(false)}
+                      disabled={saving}
+                    >
+                      Cancel
+                    </Button>
+                    <Button
+                      variant="primary"
+                      type="button"
+                      loading={saving}
+                      onClick={handleSaveSettings}
+                    >
+                      Save Settings
+                    </Button>
+                  </div>
                 </div>
               </div>
             )}
           </div>
         </Modal>
+      )}
+
+      {/* Checkbox-Confirmed Reset to Default Dialog */}
+      {resetConfirm && (
+        <ConfirmDialog
+          open={Boolean(resetConfirm)}
+          title={resetConfirm.title}
+          message={resetConfirm.message}
+          detail={
+            <label className="mt-2 flex items-start gap-2.5 rounded-md border border-amber-200 bg-amber-50/70 p-2.5 text-xs text-slate-800 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={resetConfirmChecked}
+                onChange={(e) => setResetConfirmChecked(e.target.checked)}
+                className="mt-0.5 h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+              />
+              <span className="font-medium leading-snug">
+                Confirm to reset — tick this box to confirm restoring default values.
+              </span>
+            </label>
+          }
+          confirmLabel="Confirm Reset"
+          tone="danger"
+          confirmDisabled={!resetConfirmChecked}
+          onConfirm={() => {
+            if (!resetConfirmChecked) return;
+            resetConfirm.onApply?.();
+            setResetConfirm(null);
+            setResetConfirmChecked(false);
+            toast.info("Default values restored. Click Save Settings to apply.");
+          }}
+          onCancel={() => {
+            setResetConfirm(null);
+            setResetConfirmChecked(false);
+          }}
+        />
       )}
     </div>
   );

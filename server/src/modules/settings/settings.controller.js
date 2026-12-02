@@ -1,11 +1,17 @@
 import { ok, okMessage } from "../../lib/responses.js";
 
-import { updateSmtpSchema, updateTurnstileSchema } from "./settings.validation.js";
 import {
+  updateGeneralSchema,
+  updateSmtpSchema,
+  updateTurnstileSchema,
+} from "./settings.validation.js";
+import {
+  getGeneralSettings,
   getSmtpSettings,
   getTurnstileSettings,
   listSettings,
   testSmtpSettings,
+  updateGeneralSettings,
   updateSmtpSettings,
   updateTurnstileSettings,
 } from "./settings.service.js";
@@ -21,6 +27,28 @@ function actorFrom(req) {
 export async function listSettingsHandler(req, res, next) {
   try {
     return ok(res, await listSettings());
+  } catch (error) {
+    return next(error);
+  }
+}
+
+export async function getGeneralHandler(req, res, next) {
+  try {
+    return ok(res, await getGeneralSettings());
+  } catch (error) {
+    return next(error);
+  }
+}
+
+export async function updateGeneralHandler(req, res, next) {
+  try {
+    const payload = updateGeneralSchema.parse(req.body);
+    return ok(
+      res,
+      await updateGeneralSettings(payload, {
+        ...actorFrom(req),
+      })
+    );
   } catch (error) {
     return next(error);
   }

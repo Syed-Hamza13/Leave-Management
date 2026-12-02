@@ -1,6 +1,6 @@
 import { db } from "../../config/database.js";
 import { notFound } from "../../lib/appError.js";
-import { findLeaveSettings, DEFAULT_LEAVE_SETTINGS } from "../leave/leave.repository.js";
+import { getGeneralSettings } from "../settings/settings.service.js";
 import {
   insertNotifications,
   findNotificationsByUser,
@@ -63,16 +63,16 @@ export async function dispatchNotifications(
 }
 
 export async function listMyNotifications(userId, { limit = 30, unreadOnly = false } = {}) {
-  const [items, unreadCount, leaveSettings] = await Promise.all([
+  const [items, unreadCount, generalSettings] = await Promise.all([
     findNotificationsByUser(userId, { limit, unreadOnly }),
     countUnreadByUser(userId),
-    findLeaveSettings(),
+    getGeneralSettings(),
   ]);
 
   return {
     items,
     unreadCount,
-    timezone: leaveSettings?.timezone || DEFAULT_LEAVE_SETTINGS.timezone,
+    timezone: generalSettings?.timezone || "Asia/Kolkata",
   };
 }
 

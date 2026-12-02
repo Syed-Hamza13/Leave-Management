@@ -14,7 +14,7 @@ import useAsyncData from "../../hooks/useAsyncData.js";
 import useMutation from "../../hooks/useMutation.js";
 import { PERMISSIONS } from "../../lib/permissions.js";
 import { errorMessage, fieldErrors } from "../../services/errors.js";
-import { leave as leaveApi, settings as settingsApi } from "../../services/resources.js";
+import { settings as settingsApi } from "../../services/resources.js";
 import {
   DEFAULT_TIMEZONE,
   TIMEZONE_OPTIONS,
@@ -80,16 +80,13 @@ export default function SettingsPage() {
   const [testResult, setTestResult] = useState(null);
 
   const { data, loading, error, reload } = useAsyncData("settings", () => settingsApi.list());
-  const {
-    data: regionalData,
-    reload: reloadRegional,
-  } = useAsyncData("settings-timezone", () => leaveApi.getSettings());
 
   const { run: runSave, pending: saving, error: saveError } = useMutation();
   const { run: runSaveTimezone, pending: savingTimezone } = useMutation();
   const { run: runTest, pending: testing } = useMutation();
 
-  const savedTimezone = regionalData?.data?.timezone || DEFAULT_TIMEZONE;
+  const saved = data?.data ?? null;
+  const savedTimezone = saved?.general?.timezone || DEFAULT_TIMEZONE;
   const [timezoneDraft, setTimezoneDraft] = useState(null);
   const effectiveTimezone = timezoneDraft ?? savedTimezone;
   const timezoneDirty = timezoneDraft !== null && timezoneDraft !== savedTimezone;
@@ -97,19 +94,17 @@ export default function SettingsPage() {
   async function handleSaveTimezone(event) {
     event.preventDefault();
     const outcome = await runSaveTimezone(() =>
-      leaveApi.saveSettings({ timezone: effectiveTimezone })
+      settingsApi.updateGeneral({ timezone: effectiveTimezone })
     );
     if (outcome.ok) {
       setTimezoneDraft(null);
       window.dispatchEvent(new CustomEvent("notifications:refresh"));
       toast.success("Timezone setting saved.");
-      reloadRegional();
+      reload();
       return;
     }
     toast.danger(errorMessage(outcome.error, "Failed to save timezone setting."));
   }
-
-  const saved = data?.data ?? null;
   const smtp = saved?.smtp ?? null;
 
   const value = useMemo(

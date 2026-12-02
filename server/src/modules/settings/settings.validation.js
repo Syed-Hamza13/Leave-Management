@@ -1,6 +1,23 @@
 import { z } from "zod";
 
 export const SMTP_SETTING_KEY = "smtp";
+export const GENERAL_SETTING_KEY = "general";
+
+export const updateGeneralSchema = z.object({
+  timezone: z
+    .string()
+    .trim()
+    .min(1, "Timezone is required.")
+    .max(100)
+    .refine((tz) => {
+      try {
+        Intl.DateTimeFormat(undefined, { timeZone: tz });
+        return true;
+      } catch {
+        return false;
+      }
+    }, "Select a valid IANA timezone."),
+});
 
 const optionalText = z.string().trim().max(255);
 

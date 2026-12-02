@@ -14,6 +14,7 @@ export default function ConfirmDialog({
   cancelLabel = "Cancel",
   tone = "danger",
   loading = false,
+  confirmDisabled = false,
   onConfirm,
   onCancel,
 }) {
@@ -33,6 +34,7 @@ export default function ConfirmDialog({
             variant={tone === "danger" ? "danger" : "primary"}
             onClick={onConfirm}
             loading={loading}
+            disabled={confirmDisabled}
             data-autofocus
           >
             {confirmLabel}

@@ -85,23 +85,32 @@ export const leaveRulesSchema = z.object({
 });
 
 export const leaveSettingsSchema = z.object({
-  timezone: z
-    .string()
-    .min(1)
-    .max(100)
-    .refine((tz) => {
-      try {
-        Intl.DateTimeFormat(undefined, { timeZone: tz });
-        return true;
-      } catch {
-        return false;
-      }
-    }, "Invalid IANA timezone.")
-    .optional(),
   waitingMessageTemplate: z
     .string()
     .min(1, "Waiting message template cannot be empty.")
     .max(500, "Waiting message template must not exceed 500 characters.")
+    .optional(),
+  myStatusTooltipEnabled: z.boolean().optional(),
+  myStatusTooltipTemplate: z
+    .string()
+    .min(1, "Status tooltip template cannot be empty.")
+    .max(500, "Status tooltip template must not exceed 500 characters.")
+    .optional(),
+  myStatusInitialTooltipTemplate: z
+    .string()
+    .min(1, "Initial status tooltip template cannot be empty.")
+    .max(500, "Initial status tooltip template must not exceed 500 characters.")
+    .optional(),
+  approverNotificationEnabled: z.boolean().optional(),
+  approverNotificationTitleTemplate: z
+    .string()
+    .min(1, "Approver notification title cannot be empty.")
+    .max(200, "Approver notification title must not exceed 200 characters.")
+    .optional(),
+  approverNotificationMessageTemplate: z
+    .string()
+    .min(1, "Approver notification message cannot be empty.")
+    .max(1000, "Approver notification message must not exceed 1000 characters.")
     .optional(),
   ccRequestTitleTemplate: z
     .string()

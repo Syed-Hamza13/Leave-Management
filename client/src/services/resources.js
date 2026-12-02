@@ -180,6 +180,8 @@ export const users = {
 
 export const settings = {
   list: () => api("/admin/settings"),
+  general: () => api("/admin/settings/general"),
+  updateGeneral: (payload) => patch("/admin/settings/general", payload),
   smtp: () => api("/admin/settings/smtp"),
   updateSmtp: (payload) => patch("/admin/settings/smtp", payload),
   testSmtp: () => post("/admin/settings/smtp/test", {}),

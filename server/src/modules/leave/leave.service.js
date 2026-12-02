@@ -341,6 +341,7 @@ export async function submitLeaveRequest({
     status: initialStatus,
     reason: reason || "—",
     approver: initialStatus === "Approved" ? "Auto-Approved" : activeStepNames,
+    step: preview.approval.steps?.[0]?.label || "Approval Step",
     ruleName: preview.matchedRule?.name || "Standard Rule",
   };
 
@@ -379,26 +380,38 @@ export async function submitLeaveRequest({
           eventType: "on_approval",
           entityType: "leave_requests",
           entityId: insertId,
-          linkUrl: "/leave/requests",
+          linkUrl: null,
           metadata: { leaveRequestId: insertId, applicantId, leaveType, status: initialStatus },
           createdBy: actorUserId ?? applicantId,
         });
       }
-    } else if ((preview.notifyOnRequestUserIds || []).length > 0) {
-      const titleTpl = leaveSettings.ccRequestTitleTemplate || DEFAULT_LEAVE_SETTINGS.ccRequestTitleTemplate;
-      const msgTpl = leaveSettings.ccRequestMessageTemplate || DEFAULT_LEAVE_SETTINGS.ccRequestMessageTemplate;
-      await dispatchNotifications(conn, {
-        userIds: preview.notifyOnRequestUserIds,
-        title: renderNotificationTemplate(titleTpl, templateVars),
-        message: renderNotificationTemplate(msgTpl, templateVars),
-        category: "leave_cc",
-        eventType: "on_request",
-        entityType: "leave_requests",
-        entityId: insertId,
-        linkUrl: "/leave/requests",
-        metadata: { leaveRequestId: insertId, applicantId, leaveType, status: initialStatus },
-        createdBy: actorUserId ?? applicantId,
+    } else {
+      // Notify active approver(s) if enabled
+      await dispatchApproverPendingNotifications(conn, {
+        recipientIds: activeApprovers,
+        leaveSettings,
+        vars: templateVars,
+        requestId: insertId,
+        applicantId,
+        actorUserId: actorUserId ?? applicantId,
       });
+
+      if ((preview.notifyOnRequestUserIds || []).length > 0) {
+        const titleTpl = leaveSettings.ccRequestTitleTemplate || DEFAULT_LEAVE_SETTINGS.ccRequestTitleTemplate;
+        const msgTpl = leaveSettings.ccRequestMessageTemplate || DEFAULT_LEAVE_SETTINGS.ccRequestMessageTemplate;
+        await dispatchNotifications(conn, {
+          userIds: preview.notifyOnRequestUserIds,
+          title: renderNotificationTemplate(titleTpl, templateVars),
+          message: renderNotificationTemplate(msgTpl, templateVars),
+          category: "leave_cc",
+          eventType: "on_request",
+          entityType: "leave_requests",
+          entityId: insertId,
+          linkUrl: null,
+          metadata: { leaveRequestId: insertId, applicantId, leaveType, status: initialStatus },
+          createdBy: actorUserId ?? applicantId,
+        });
+      }
     }
 
     await recordAudit({
@@ -640,11 +653,35 @@ export async function approveLeaveRequest({ requestId, remarks = "", actorUserId
           values.assigned_approver = nextStep.userIds?.[0] || null;
           values.approver_remarks = remarks;
 
+          const leaveSettings = await findLeaveSettings();
+          const nameMap = await loadUserDisplayNameMap([values.applicant]);
+          const applicantName = nameMap.get(Number(values.applicant)) || `User #${values.applicant}`;
+          const nextStepVars = {
+            applicant: applicantName,
+            leaveType: values.leave_type,
+            startDate: values.start_date,
+            endDate: values.end_date,
+            days: values.days,
+            status: "Pending Approval",
+            reason: values.reason || "—",
+            step: nextStep.label || `Step ${nextStepIdx + 1}`,
+            ruleName: values.rule_name || "Standard Rule",
+          };
+
           await withTransaction(async (conn) => {
             await conn.execute(
               `UPDATE table_records SET data = ?, updated_by = ? WHERE id = ?`,
               [stringifyJsonColumn(values), actorUserId, requestId]
             );
+
+            await dispatchApproverPendingNotifications(conn, {
+              recipientIds: nextStep.userIds || [],
+              leaveSettings,
+              vars: nextStepVars,
+              requestId,
+              applicantId: values.applicant,
+              actorUserId,
+            });
 
             await recordAudit({
               connection: conn,
@@ -794,7 +831,7 @@ export async function approveLeaveRequest({ requestId, remarks = "", actorUserId
         eventType: "on_approval",
         entityType: "leave_requests",
         entityId: requestId,
-        linkUrl: "/leave/requests",
+        linkUrl: null,
         metadata: {
           leaveRequestId: requestId,
           applicantId: values.applicant,
@@ -973,6 +1010,73 @@ export async function cancelLeaveRequest({ requestId, actorUserId }) {
 }
 
 /**
+ * Sends bell notifications strictly to active approver(s) when approver notifications are enabled.
+ * Clicking the notification opens the Pending My Approval tab directly.
+ */
+async function dispatchApproverPendingNotifications(
+  conn,
+  { recipientIds = [], leaveSettings = {}, vars = {}, requestId, applicantId, actorUserId }
+) {
+  if (leaveSettings.approverNotificationEnabled === false) return 0;
+
+  const targets = Array.from(new Set((recipientIds || []).map(Number))).filter(
+    (id) => Number.isInteger(id) && id > 0 && id !== Number(applicantId)
+  );
+  if (targets.length === 0) return 0;
+
+  const titleTpl =
+    leaveSettings.approverNotificationTitleTemplate ||
+    DEFAULT_LEAVE_SETTINGS.approverNotificationTitleTemplate;
+  const msgTpl =
+    leaveSettings.approverNotificationMessageTemplate ||
+    DEFAULT_LEAVE_SETTINGS.approverNotificationMessageTemplate;
+
+  return dispatchNotifications(conn, {
+    userIds: targets,
+    title: renderNotificationTemplate(titleTpl, vars),
+    message: renderNotificationTemplate(msgTpl, vars),
+    category: "leave_approver",
+    eventType: "approval_pending",
+    entityType: "leave_requests",
+    entityId: requestId,
+    linkUrl: "/leave/requests?tab=pending",
+    metadata: {
+      leaveRequestId: requestId,
+      applicantId,
+      leaveType: vars.leaveType,
+      status: "Pending Approval",
+    },
+    createdBy: actorUserId,
+  });
+}
+
+/**
+ * Batch-resolves display names for a set of user IDs.
+ */
+async function loadUserDisplayNameMap(userIds) {
+  const uniqueIds = Array.from(
+    new Set(Array.from(userIds || []).map(Number).filter((id) => Number.isInteger(id) && id > 0))
+  );
+  const nameMap = new Map();
+  if (uniqueIds.length === 0) return nameMap;
+
+  try {
+    const [uRows] = await db.execute(
+      `SELECT id, first_name, last_name, email FROM users WHERE id IN (${uniqueIds.map(() => "?").join(",")})`,
+      uniqueIds
+    );
+    for (const u of uRows) {
+      const fullName =
+        `${u.first_name || ""} ${u.last_name || ""}`.trim() || u.email || `User #${u.id}`;
+      nameMap.set(Number(u.id), fullName);
+    }
+  } catch (err) {
+    console.warn("Could not load user display names:", err.message);
+  }
+  return nameMap;
+}
+
+/**
  * Lists leave requests applied by the user.
  */
 export async function listMyRequests(userId, { status = null, page = 1, pageSize = 20 } = {}) {
@@ -1016,14 +1120,129 @@ export async function listMyRequests(userId, { status = null, page = 1, pageSize
     [...params, String(pageSize), String(offset)]
   );
 
+  const leaveSettings = await findLeaveSettings();
+  const tooltipEnabled = leaveSettings.myStatusTooltipEnabled !== false;
+  const approvedTemplate =
+    leaveSettings.myStatusTooltipTemplate || DEFAULT_LEAVE_SETTINGS.myStatusTooltipTemplate;
+  const initialTemplate =
+    leaveSettings.myStatusInitialTooltipTemplate ||
+    DEFAULT_LEAVE_SETTINGS.myStatusInitialTooltipTemplate;
+
+  const parsedRows = rows.map((r) => ({
+    row: r,
+    values: parseJsonColumn(r.data, {}),
+  }));
+
+  const neededUserIds = [];
+  if (tooltipEnabled) {
+    for (const { values } of parsedRows) {
+      if (values.status !== "Pending Approval") continue;
+      for (const h of values.approval_history || []) {
+        if (h?.actorUserId) neededUserIds.push(h.actorUserId);
+      }
+      for (const s of values.approval_steps || []) {
+        neededUserIds.push(...(s.approvedBy || []), ...(s.userIds || []));
+      }
+      neededUserIds.push(...(values.assigned_approvers || []), values.assigned_approver);
+    }
+  }
+
+  const userNameMap = tooltipEnabled ? await loadUserDisplayNameMap(neededUserIds) : new Map();
+
   return {
-    items: rows.map((r) => ({
-      id: Number(r.id),
-      tableId: Number(r.table_id),
-      values: parseJsonColumn(r.data, {}),
-      createdAt: r.created_at,
-      updatedAt: r.updated_at,
-    })),
+    items: parsedRows.map(({ row: r, values }) => {
+      let statusTooltip = null;
+      let statusTooltipTitle = null;
+
+      if (tooltipEnabled && values.status === "Pending Approval") {
+        const steps = Array.isArray(values.approval_steps) ? values.approval_steps : [];
+        const history = Array.isArray(values.approval_history) ? values.approval_history : [];
+        const approvalMode = values.approval_mode || "sequential";
+        const currentStepIdx = Number(values.current_step) || 0;
+
+        // Ordered unique approver IDs who have already approved
+        const approvedIdList = [];
+        const approvedIdSet = new Set();
+        for (const h of history) {
+          if (h?.action === "Approved" && h.actorUserId) {
+            const id = Number(h.actorUserId);
+            if (!approvedIdSet.has(id)) {
+              approvedIdSet.add(id);
+              approvedIdList.push(id);
+            }
+          }
+        }
+        for (const s of steps) {
+          for (const uid of s.approvedBy || []) {
+            const id = Number(uid);
+            if (!approvedIdSet.has(id)) {
+              approvedIdSet.add(id);
+              approvedIdList.push(id);
+            }
+          }
+        }
+
+        // Remaining pending approver IDs
+        const pendingIdList = [];
+        const pendingIdSet = new Set();
+        if (steps.length > 0) {
+          const stepsToInspect =
+            approvalMode === "parallel"
+              ? steps.filter((s) => s.status !== "approved")
+              : steps.slice(currentStepIdx).filter((s) => s.status !== "approved");
+          for (const s of stepsToInspect) {
+            const stepApproved = new Set((s.approvedBy || []).map(Number));
+            for (const uid of s.userIds || []) {
+              const id = Number(uid);
+              if (!stepApproved.has(id) && !pendingIdSet.has(id)) {
+                pendingIdSet.add(id);
+                pendingIdList.push(id);
+              }
+            }
+          }
+        } else {
+          const fallbackIds = [
+            ...(Array.isArray(values.assigned_approvers) ? values.assigned_approvers : []),
+            values.assigned_approver,
+          ];
+          for (const uid of fallbackIds) {
+            const id = Number(uid);
+            if (id > 0 && !approvedIdSet.has(id) && !pendingIdSet.has(id)) {
+              pendingIdSet.add(id);
+              pendingIdList.push(id);
+            }
+          }
+        }
+
+        const approvedNames = approvedIdList.map((id) => userNameMap.get(id)).filter(Boolean);
+        const pendingNames = pendingIdList.map((id) => userNameMap.get(id)).filter(Boolean);
+
+        const totalApprovers =
+          Array.isArray(values.all_approver_ids) && values.all_approver_ids.length > 0
+            ? values.all_approver_ids.length
+            : Math.max(steps.length, approvedNames.length + pendingNames.length, 1);
+
+        const tpl = approvedNames.length > 0 ? approvedTemplate : initialTemplate;
+        statusTooltipTitle =
+          approvedNames.length > 0 ? "✅ Approval Progress" : "⏳ Awaiting Approval";
+        statusTooltip = renderNotificationTemplate(tpl, {
+          approvedBy: approvedNames.join(", ") || "No one yet",
+          pendingWith: pendingNames.join(", ") || "Assigned Approver",
+          approvedCount: String(approvedNames.length),
+          totalApprovers: String(totalApprovers),
+        });
+      }
+
+      return {
+        id: Number(r.id),
+        tableId: Number(r.table_id),
+        values,
+        statusTooltip,
+        statusTooltipTitle,
+        createdAt: r.created_at,
+        updatedAt: r.updated_at,
+      };
+    }),
     total,
     page,
     pageSize,
@@ -1099,23 +1318,7 @@ export async function listPendingApprovals(userId, { page = 1, pageSize = 20 } =
     return { r, values, steps };
   });
 
-  const userNameMap = new Map();
-  if (allNeededUserIds.size > 0) {
-    try {
-      const uIds = Array.from(allNeededUserIds);
-      const [uRows] = await db.execute(
-        `SELECT id, first_name, last_name, email FROM users WHERE id IN (${uIds.map(() => "?").join(",")})`,
-        uIds
-      );
-      for (const u of uRows) {
-        const fullName =
-          `${u.first_name || ""} ${u.last_name || ""}`.trim() || u.email || `User #${u.id}`;
-        userNameMap.set(Number(u.id), fullName);
-      }
-    } catch (err) {
-      console.warn("Could not load user names in listPendingApprovals:", err.message);
-    }
-  }
+  const userNameMap = await loadUserDisplayNameMap(allNeededUserIds);
 
   const userIdNum = Number(userId);
 
@@ -1127,7 +1330,6 @@ export async function listPendingApprovals(userId, { page = 1, pageSize = 20 } =
 
       let canAct = true;
       let waitingMessage = null;
-      let myStepOrder = null;
       const currentStepOrder = currentStepIdx + 1;
 
       if (steps.length > 0) {
@@ -1154,7 +1356,6 @@ export async function listPendingApprovals(userId, { page = 1, pageSize = 20 } =
             }
 
             const nextMyStepIdx = remainingMyStepIndices[0];
-            myStepOrder = nextMyStepIdx + 1;
 
             if (nextMyStepIdx === currentStepIdx) {
               canAct = true;
@@ -1198,7 +1399,6 @@ export async function listPendingApprovals(userId, { page = 1, pageSize = 20 } =
               return null;
             }
 
-            myStepOrder = remainingMyStepIndices[0] + 1;
             canAct = true;
           }
         } else {
@@ -1225,8 +1425,6 @@ export async function listPendingApprovals(userId, { page = 1, pageSize = 20 } =
         values,
         canAct,
         waitingMessage,
-        myStepOrder,
-        currentStepOrder,
         applicant: {
           id: values.applicant,
           name: `${r.applicant_first_name || ""} ${r.applicant_last_name || ""}`.trim(),

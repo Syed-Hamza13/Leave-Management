@@ -6,10 +6,12 @@ import { createSensitiveRateLimiter } from "../../middleware/rateLimiter.js";
 import { PERMISSIONS } from "../../lib/permissions.js";
 
 import {
+  getGeneralHandler,
   getSmtpHandler,
   getTurnstileHandler,
   listSettingsHandler,
   testSmtpHandler,
+  updateGeneralHandler,
   updateSmtpHandler,
   updateTurnstileHandler,
 } from "./settings.controller.js";
@@ -25,6 +27,10 @@ export function createSettingsRoutes() {
    * with the stored password, is super_admin only.
    */
   router.get("/", requirePermission(PERMISSIONS.SETTINGS_VIEW), listSettingsHandler);
+
+  router.get("/general", requirePermission(PERMISSIONS.SETTINGS_VIEW), getGeneralHandler);
+
+  router.patch("/general", requirePermission(PERMISSIONS.SETTINGS_MANAGE), updateGeneralHandler);
 
   router.get("/smtp", requirePermission(PERMISSIONS.SETTINGS_VIEW), getSmtpHandler);
 

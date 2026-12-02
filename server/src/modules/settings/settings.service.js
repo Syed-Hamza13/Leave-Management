@@ -4,9 +4,11 @@ import { parseJsonColumn } from "../../lib/jsonColumn.js";
 import { withTransaction } from "../../lib/transactions.js";
 import { recordAudit } from "../audit/audit.service.js";
 
-import { SMTP_SETTING_KEY } from "./settings.validation.js";
+import { GENERAL_SETTING_KEY, SMTP_SETTING_KEY } from "./settings.validation.js";
 import { findSettingRow, upsertSetting } from "./settings.repository.js";
 import { probeSmtp } from "./smtp.probe.js";
+
+const DEFAULT_TIMEZONE = "Asia/Kolkata";
 
 const DEFAULTS = {
   host: "",
@@ -54,12 +56,51 @@ import {
 
 export { getTurnstileSettings, updateTurnstileSettings };
 
+export async function getGeneralSettings() {
+  const row = await findSettingRow(GENERAL_SETTING_KEY);
+  const parsed = parseJsonColumn(row?.setting_value, {}) ?? {};
+  return {
+    timezone: parsed.timezone || DEFAULT_TIMEZONE,
+  };
+}
+
+export async function updateGeneralSettings(patch, actor) {
+  const current = await getGeneralSettings();
+  const next = {
+    ...current,
+    timezone: patch.timezone || DEFAULT_TIMEZONE,
+  };
+
+  await withTransaction(async (connection) => {
+    await upsertSetting(connection, {
+      settingKey: GENERAL_SETTING_KEY,
+      value: next,
+      isSecret: false,
+      updatedBy: actor?.userId ?? null,
+    });
+
+    await recordAudit({
+      connection,
+      actorUserId: actor?.userId ?? null,
+      action: "settings.general.update",
+      entityType: "settings",
+      entityId: GENERAL_SETTING_KEY,
+      summary: { timezone: next.timezone },
+      ipAddress: actor?.ipAddress ?? null,
+      userAgent: actor?.userAgent ?? null,
+    });
+  });
+
+  return next;
+}
+
 export async function getSmtpSettings() {
   return sanitize(readStored(await findSettingRow(SMTP_SETTING_KEY)));
 }
 
 export async function listSettings() {
   return {
+    general: await getGeneralSettings(),
     smtp: await getSmtpSettings(),
     turnstile: await getTurnstileSettings(),
     secretStorageConfigured: isEncryptionConfigured(),

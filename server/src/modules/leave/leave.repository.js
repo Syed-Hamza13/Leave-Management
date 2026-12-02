@@ -41,9 +41,15 @@ export async function saveHolidays(executor, holidays, actorUserId) {
 }
 
 export const DEFAULT_LEAVE_SETTINGS = {
-  timezone: "Asia/Kolkata",
   waitingMessageTemplate:
     "Waiting for {approver} ({step}) to approve first.\nYou cannot approve or reject until previous steps are completed.",
+  myStatusTooltipEnabled: true,
+  myStatusTooltipTemplate: "Approved by: {approvedBy}\nAwaiting: {pendingWith}",
+  myStatusInitialTooltipTemplate: "No approvals yet.\nAwaiting: {pendingWith}",
+  approverNotificationEnabled: true,
+  approverNotificationTitleTemplate: "Approval Needed: {applicant}",
+  approverNotificationMessageTemplate:
+    "{applicant} requested {days} day(s) of {leaveType} ({startDate} to {endDate}). Click to review & approve.",
   ccRequestTitleTemplate: "Leave Request Submitted: {applicant}",
   ccRequestMessageTemplate:
     "{applicant} applied for {days} day(s) of {leaveType} ({startDate} to {endDate}). Status: {status}.",

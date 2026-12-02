@@ -101,8 +101,8 @@ export default function NotificationBell() {
         // Keep optimistic UI update
       }
     }
-    setOpen(false);
-    if (item.linkUrl) {
+    if (item.category !== "leave_cc" && item.linkUrl) {
+      setOpen(false);
       navigate(item.linkUrl);
     }
   }
@@ -124,15 +124,19 @@ export default function NotificationBell() {
         onClick={handleToggle}
         aria-label="Notifications"
         aria-expanded={open}
-        className="relative inline-flex h-9 w-9 items-center justify-center rounded-full border border-line bg-surface text-ink-soft transition-colors hover:bg-surface-sunken hover:text-ink focus:outline-none focus:ring-2 focus:ring-brand/30"
-        title="Notifications"
+        className={`relative inline-flex h-9 w-9 items-center justify-center rounded-full border transition-colors focus:outline-none focus:ring-2 focus:ring-brand/30 ${
+          unreadCount > 0
+            ? "border-brand/50 bg-brand-soft text-brand shadow-xs ring-2 ring-brand/15 hover:bg-indigo-100"
+            : "border-line-strong bg-surface-sunken text-ink hover:border-brand/40 hover:bg-brand-soft/70 hover:text-brand"
+        }`}
+        title={unreadCount > 0 ? `${unreadCount} unread notification(s)` : "Notifications"}
       >
         <svg
-          className="h-5 w-5"
+          className={`h-5 w-5 ${unreadCount > 0 ? "animate-bell-swing" : ""}`}
           fill="none"
           viewBox="0 0 24 24"
           stroke="currentColor"
-          strokeWidth={1.75}
+          strokeWidth={2}
           aria-hidden="true"
         >
           <path
@@ -143,7 +147,7 @@ export default function NotificationBell() {
         </svg>
 
         {unreadCount > 0 && (
-          <span className="absolute -right-1 -top-1 inline-flex min-w-[18px] h-[18px] items-center justify-center rounded-full bg-rose-600 px-1 text-[10px] font-bold leading-none text-white shadow-xs">
+          <span className="absolute -right-1 -top-1 inline-flex min-w-[18px] h-[18px] items-center justify-center rounded-full bg-rose-600 px-1 text-[10px] font-bold leading-none text-white ring-2 ring-white shadow-xs">
             {unreadCount > 99 ? "99+" : unreadCount}
           </span>
         )}
@@ -187,14 +191,15 @@ export default function NotificationBell() {
             ) : (
               items.map((item) => {
                 const ts = formatNotificationTimestamp(item.createdAt, timezone);
+                const isNavigable = item.category !== "leave_cc" && Boolean(item.linkUrl);
                 return (
                   <button
                     key={item.id}
                     type="button"
                     onClick={() => handleItemClick(item)}
                     className={`w-full text-left px-4 py-3 transition-colors hover:bg-slate-50 flex items-start gap-2.5 ${
-                      item.isRead ? "bg-white" : "bg-indigo-50/40"
-                    }`}
+                      isNavigable ? "cursor-pointer" : "cursor-default"
+                    } ${item.isRead ? "bg-white" : "bg-indigo-50/40"}`}
                   >
                     <span
                       className={`mt-1.5 h-2 w-2 rounded-full shrink-0 ${
