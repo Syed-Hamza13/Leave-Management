@@ -747,10 +747,13 @@ export async function resolveApprovers(action, { applicant = {}, entities = [], 
  */
 export async function resolveNotifyTargets(
   notifyTargets = [],
-  { applicant = {}, graph = null, eventType = null } = {}
+  { applicant = {}, graph = null, eventType = null, excludeUserIds = [] } = {}
 ) {
   const userIds = new Set();
   const activeGraph = graph || (await loadRoutingGraph());
+  const excludeSet = new Set(
+    (excludeUserIds || []).map(Number).filter((id) => Number.isInteger(id) && id > 0)
+  );
 
   for (const target of notifyTargets) {
     if (!target || !target.table || !target.column) continue;
@@ -765,6 +768,9 @@ export async function resolveNotifyTargets(
       graph: activeGraph,
     });
     for (const id of res.userIds || []) {
+      if (target.exceptApprovers && excludeSet.has(Number(id))) {
+        continue;
+      }
       userIds.add(id);
     }
   }

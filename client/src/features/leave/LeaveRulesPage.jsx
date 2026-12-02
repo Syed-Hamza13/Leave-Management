@@ -668,6 +668,11 @@ export default function LeaveRulesPage() {
                               <span className="text-[10px] text-indigo-700 bg-indigo-50 px-1 rounded">
                                 {timingLabel}
                               </span>
+                              {t.exceptApprovers && (
+                                <span className="text-[10px] text-amber-700 bg-amber-50 border border-amber-200 px-1 rounded">
+                                  Except Approvers
+                                </span>
+                              )}
                             </span>
                           );
                         })}

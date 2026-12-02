@@ -71,6 +71,7 @@ export const leaveRulesSchema = z.object({
                   table: z.string().min(1),
                   column: z.string().min(1),
                   notifyOn: z.enum(["on_request", "on_approval", "both"]).optional().default("both"),
+                  exceptApprovers: z.boolean().optional().default(false),
                 })
                 .passthrough()
             )

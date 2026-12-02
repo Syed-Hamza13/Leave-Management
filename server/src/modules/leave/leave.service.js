@@ -242,11 +242,27 @@ export async function previewLeaveRequest({
     : { requiresApproval: true, approverUserIds: [], approverLabel: "Standard Approval" };
 
   const rawNotifyTargets = matchedRule?.actions?.notifyTargets || [];
+  const approverExcludeIds = approverInfo.approverUserIds || [];
   const [notifyUserIds, notifyOnRequestUserIds, notifyOnApprovalUserIds] = matchedRule
     ? await Promise.all([
-        resolveNotifyTargets(rawNotifyTargets, { applicant, graph, eventType: null }),
-        resolveNotifyTargets(rawNotifyTargets, { applicant, graph, eventType: "on_request" }),
-        resolveNotifyTargets(rawNotifyTargets, { applicant, graph, eventType: "on_approval" }),
+        resolveNotifyTargets(rawNotifyTargets, {
+          applicant,
+          graph,
+          eventType: null,
+          excludeUserIds: approverExcludeIds,
+        }),
+        resolveNotifyTargets(rawNotifyTargets, {
+          applicant,
+          graph,
+          eventType: "on_request",
+          excludeUserIds: approverExcludeIds,
+        }),
+        resolveNotifyTargets(rawNotifyTargets, {
+          applicant,
+          graph,
+          eventType: "on_approval",
+          excludeUserIds: approverExcludeIds,
+        }),
       ])
     : [[], [], []];
 
@@ -764,10 +780,19 @@ export async function approveLeaveRequest({ requestId, remarks = "", actorUserId
         if (Array.isArray(matchedRule.actions?.notifyTargets)) {
           const applicantUser = await loadApplicantUser(Number(values.applicant));
           const graph = await loadRoutingGraph();
+          const allApproverIds = [
+            ...(Array.isArray(values.all_approver_ids) ? values.all_approver_ids : []),
+            ...(Array.isArray(values.approval_steps)
+              ? values.approval_steps.flatMap((s) => s.userIds || [])
+              : []),
+            ...(Array.isArray(values.assigned_approvers) ? values.assigned_approvers : []),
+            values.assigned_approver,
+          ];
           ccOnApprovalUserIds = await resolveNotifyTargets(matchedRule.actions.notifyTargets, {
             applicant: applicantUser,
             graph,
             eventType: "on_approval",
+            excludeUserIds: allApproverIds,
           });
         }
       }

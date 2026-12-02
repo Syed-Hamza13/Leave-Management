@@ -535,7 +535,7 @@ export default function RuleDialog({ open, rule, onClose, onSave, saving, onDele
     [tablesWithUserRefCols, approversList]
   );
 
-  // Normalized list of Informed / CC targets [{ table, column, notifyOn }]
+  // Normalized list of Informed / CC targets [{ table, column, notifyOn, exceptApprovers }]
   const notifyTargetsList = useMemo(() => {
     const raw = Array.isArray(draft.actions?.notifyTargets) ? draft.actions.notifyTargets : [];
     return raw
@@ -544,6 +544,7 @@ export default function RuleDialog({ open, rule, onClose, onSave, saving, onDele
         table: t.table,
         column: t.column,
         notifyOn: ["on_request", "on_approval", "both"].includes(t.notifyOn) ? t.notifyOn : "both",
+        exceptApprovers: Boolean(t.exceptApprovers),
       }));
   }, [draft.actions?.notifyTargets]);
 
@@ -987,7 +988,10 @@ export default function RuleDialog({ open, rule, onClose, onSave, saving, onDele
 
   function handleAddNotifyTarget() {
     if (!nextAvailableNotifyTarget) return;
-    const updated = [...notifyTargetsList, { ...nextAvailableNotifyTarget, notifyOn: "both" }];
+    const updated = [
+      ...notifyTargetsList,
+      { ...nextAvailableNotifyTarget, notifyOn: "both", exceptApprovers: false },
+    ];
     setDraft((prev) => ({
       ...prev,
       actions: {
@@ -1011,6 +1015,7 @@ export default function RuleDialog({ open, rule, onClose, onSave, saving, onDele
   function handleNotifyTableChange(rowIndex, newTableKey) {
     const updated = computeTableChangeForList(notifyTargetsList, rowIndex, newTableKey, {
       notifyOn: "both",
+      exceptApprovers: false,
     });
     setDraft((prev) => ({
       ...prev,
@@ -1036,6 +1041,18 @@ export default function RuleDialog({ open, rule, onClose, onSave, saving, onDele
   function handleNotifyTimingChange(rowIndex, notifyOn) {
     const updated = [...notifyTargetsList];
     updated[rowIndex] = { ...updated[rowIndex], notifyOn };
+    setDraft((prev) => ({
+      ...prev,
+      actions: {
+        ...prev.actions,
+        notifyTargets: updated,
+      },
+    }));
+  }
+
+  function handleNotifyExceptApproversChange(rowIndex, exceptApprovers) {
+    const updated = [...notifyTargetsList];
+    updated[rowIndex] = { ...updated[rowIndex], exceptApprovers: Boolean(exceptApprovers) };
     setDraft((prev) => ({
       ...prev,
       actions: {
@@ -1086,6 +1103,7 @@ export default function RuleDialog({ open, rule, onClose, onSave, saving, onDele
         table: t.table,
         column: t.column,
         notifyOn: t.notifyOn || "both",
+        exceptApprovers: Boolean(t.exceptApprovers),
       }));
 
     const ruleToSave = {
@@ -1638,19 +1656,63 @@ export default function RuleDialog({ open, rule, onClose, onSave, saving, onDele
                       </Button>
                     </div>
 
-                    {/* Notification Timing Selector */}
-                    <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 text-xs">
-                      <span className="text-[11px] text-slate-500 font-medium">
-                        Send notification when:
-                      </span>
-                      <div className="w-56">
-                        <Select
-                          id={`notify-timing-${tIdx}`}
-                          className="text-xs"
-                          value={target.notifyOn || "both"}
-                          options={NOTIFY_TIMING_OPTIONS}
-                          onChange={(e) => handleNotifyTimingChange(tIdx, e.target.value)}
-                        />
+                    {/* Notification Timing & Except Approvers Controls */}
+                    <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100 text-xs">
+                      <div className="flex items-center gap-2">
+                        <span className="text-[11px] text-slate-500 font-medium">
+                          Send notification when:
+                        </span>
+                        <div className="w-48">
+                          <Select
+                            id={`notify-timing-${tIdx}`}
+                            className="text-xs"
+                            value={target.notifyOn || "both"}
+                            options={NOTIFY_TIMING_OPTIONS}
+                            onChange={(e) => handleNotifyTimingChange(tIdx, e.target.value)}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5">
+                        <label
+                          htmlFor={`notify-except-approvers-${tIdx}`}
+                          className="flex items-center gap-2 cursor-pointer select-none"
+                        >
+                          <input
+                            id={`notify-except-approvers-${tIdx}`}
+                            type="checkbox"
+                            checked={Boolean(target.exceptApprovers)}
+                            onChange={(e) =>
+                              handleNotifyExceptApproversChange(tIdx, e.target.checked)
+                            }
+                            className="h-3.5 w-3.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                          />
+                          <div>
+                            <span className="block text-[11px] font-semibold text-slate-800 leading-tight">
+                              Except Approvers
+                            </span>
+                            <span className="block text-[10px] text-slate-500 leading-tight">
+                              Skip approvers to avoid double notification
+                            </span>
+                          </div>
+                        </label>
+
+                        <div className="relative group inline-flex items-center">
+                          <span
+                            className="inline-flex h-4 w-4 items-center justify-center rounded-full bg-indigo-100 text-[10px] font-bold text-indigo-700 cursor-help border border-indigo-200"
+                            title="When enabled, users who are already approvers for this leave request are excluded from this CC notification so they don't get notified twice."
+                          >
+                            i
+                          </span>
+                          <div className="pointer-events-none invisible opacity-0 group-hover:visible group-hover:opacity-100 transition-opacity duration-150 absolute bottom-full right-0 mb-2 z-50 w-64 rounded-lg bg-slate-900 p-2.5 text-[11px] leading-relaxed text-slate-100 shadow-xl border border-slate-700">
+                            <p className="font-semibold text-amber-300 mb-0.5">
+                              Why Except Approvers?
+                            </p>
+                            <p>
+                              Approvers already receive Approval Needed alerts. Turn this ON so approvers in this table (Team, Project, Council, etc.) don&apos;t receive a duplicate CC notification.
+                            </p>
+                          </div>
+                        </div>
                       </div>
                     </div>
                   </div>
