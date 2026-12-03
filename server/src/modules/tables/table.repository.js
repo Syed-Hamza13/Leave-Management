@@ -461,7 +461,7 @@ export async function countRecordsForTable(tableId) {
     `
       SELECT COUNT(*) AS total
       FROM table_records
-      WHERE table_id = ?
+      WHERE table_id = ? AND status = 'active'
     `,
     [tableId]
   );

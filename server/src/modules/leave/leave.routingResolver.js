@@ -71,7 +71,7 @@ export async function loadRoutingGraph() {
     WHERE tr.status = 'active'
       AND td.status = 'active'
       AND td.storage_kind = 'managed'
-      AND td.table_key NOT IN ('leave_requests', 'leave_balances', 'leave_policy')
+      AND td.table_key NOT IN ('leave_requests', 'leave_balances')
   `);
 
   const tablesById = new Map();

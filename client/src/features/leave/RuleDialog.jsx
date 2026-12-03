@@ -410,7 +410,7 @@ export default function RuleDialog({ open, rule, onClose, onSave, saving, onDele
     // 2. Overwrite / augment with live table definitions and columns from API
     for (const t of apiList) {
       if (t.status === "archived") continue;
-      if (["leave_requests", "leave_balances", "leave_policy"].includes(t.key)) continue;
+      if (["leave_requests", "leave_balances"].includes(t.key)) continue;
 
       const rawCols = t.columns || [];
       const userRefCols = rawCols

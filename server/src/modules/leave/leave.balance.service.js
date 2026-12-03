@@ -20,7 +20,7 @@ export async function getLeaveBalanceTableId() {
     (await findTableByKey("leave_balances")) ||
     (await findTableByKey("leave_balance"));
 
-  return table ? Number(table.id) : null;
+  return table && table.status === "active" ? Number(table.id) : null;
 }
 
 /**

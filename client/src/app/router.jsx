@@ -324,34 +324,15 @@ const router = createBrowserRouter([
                 }),
               },
               {
-                path: "leave/policies",
-                ...screen({
-                  permission: PERMISSIONS.RECORDS_VIEW,
-                  label: "Viewing leave policies",
-                  element: (
-                    <LeaveSectionPage
-                      sectionKey="leave-policy"
-                      title="Leave Policy"
-                      description="Configure policies and view policy records."
-                      singularLabel="Policy"
-                    />
-                  ),
-                }),
-              },
-              {
-                path: "leave/policy",
-                element: <Navigate to="/leave/policies" replace />,
-              },
-              {
                 path: "leave/balances",
                 ...screen({
                   permission: PERMISSIONS.RECORDS_VIEW,
-                  label: "Viewing leave balances",
+                  label: "Viewing leave balance & types",
                   element: (
                     <LeaveSectionPage
                       sectionKey="leave-balance"
-                      title="Leave Balance"
-                      description="Track and manage employee leave balances."
+                      title="Leave Balance & Types"
+                      description="Track and manage employee leave types and balances."
                       singularLabel="Balance"
                     />
                   ),
