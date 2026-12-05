@@ -310,6 +310,17 @@ export async function archiveField(fieldId, { archiveConnectedColumns = false } 
         }
       }
     }
+
+    // Remove mapping entries pointing to this archived field across all forms
+    await connection.execute(
+      `
+        DELETE fcm
+        FROM field_column_mappings fcm
+        INNER JOIN form_fields ff ON ff.id = fcm.form_field_id
+        WHERE ff.field_id = ?
+      `,
+      [fieldId]
+    );
   });
 
   return getField(fieldId);

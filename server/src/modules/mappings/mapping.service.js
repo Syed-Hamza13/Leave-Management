@@ -111,10 +111,12 @@ async function loadMappingContext(formId, tableId) {
     throw conflict("An archived table cannot be mapped.", { code: "TABLE_ARCHIVED" });
   }
 
-  const [formFields, columns] = await Promise.all([
+  const [rawFormFields, columns] = await Promise.all([
     findFormFieldsByFormId(formId),
     findColumnsByTableId(tableId, { includeArchived: false }),
   ]);
+
+  const formFields = rawFormFields.filter((field) => field.fieldStatus === "active");
 
   return { form, table, formFields, columns };
 }
@@ -128,8 +130,16 @@ export async function getMappingCompatibility(formId, tableId) {
   const { form, table, formFields, columns } = await loadMappingContext(formId, tableId);
 
   const mappableColumns = columns.filter((column) => isColumnMappable(column, table));
+  const activeFieldIds = new Set(formFields.map((field) => Number(field.formFieldId)));
+  const mappableColumnIds = new Set(mappableColumns.map((column) => Number(column.id)));
+
   const existing = await findMappingByFormAndTable(formId, tableId);
   const existingEntries = existing ? await findEntriesByMappingId(existing.id) : [];
+  const validEntries = existingEntries.filter(
+    (entry) =>
+      activeFieldIds.has(Number(entry.formFieldId)) &&
+      mappableColumnIds.has(Number(entry.columnId))
+  );
 
   const compatibility = formFields.map((formField) => ({
     formFieldId: formField.formFieldId,
@@ -180,7 +190,7 @@ export async function getMappingCompatibility(formId, tableId) {
     compatibility,
     unmappableColumns,
     mappingId: existing?.id ?? null,
-    entries: existingEntries.map((entry) => ({
+    entries: validEntries.map((entry) => ({
       formFieldId: entry.formFieldId,
       columnId: entry.columnId,
     })),

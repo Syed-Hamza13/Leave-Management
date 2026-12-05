@@ -70,9 +70,17 @@ function MappingEditor({ formId, tableId }) {
 
   const saved = useMemo(() => {
     const map = new Map();
+    const activeFieldIds = new Set((compat?.formFields ?? []).map((f) => Number(f.formFieldId)));
+    const mappableColumnIds = new Set(
+      (compat?.columns ?? []).filter((c) => c.mappable).map((c) => Number(c.id))
+    );
 
     for (const entry of compat?.entries ?? []) {
-      map.set(Number(entry.formFieldId), Number(entry.columnId));
+      const formFieldId = Number(entry.formFieldId);
+      const columnId = Number(entry.columnId);
+      if (activeFieldIds.has(formFieldId) && mappableColumnIds.has(columnId)) {
+        map.set(formFieldId, columnId);
+      }
     }
 
     return map;

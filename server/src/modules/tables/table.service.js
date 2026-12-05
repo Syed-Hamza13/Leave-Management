@@ -403,8 +403,8 @@ export async function addColumn(tableId, payload, actor) {
       relationPolicy,
     });
 
-    // Automatically connect to table's active mapped forms so the field appears in the form immediately
-    if (payload.addToForms !== false) {
+    // Connect to table's active mapped forms only when explicitly requested
+    if (payload.addToForms === true) {
       const [activeMappings] = await connection.execute(
         `SELECT id, form_id FROM form_table_mappings WHERE table_id = ? AND status = 'active'`,
         [resolvedTableId]
@@ -607,6 +607,13 @@ export async function updateColumnDefinition(tableId, columnId, patch, actor) {
     });
 
     if (didUpdate) {
+      if (patch.status === "archived") {
+        await connection.execute(
+          `DELETE FROM field_column_mappings WHERE column_id = ?`,
+          [columnId]
+        );
+      }
+
       await bumpSchemaVersion(connection, column.tableId);
 
       await recordAudit({
@@ -704,6 +711,12 @@ export async function deleteColumn(tableId, columnId, { permanent = false, archi
         }
       }
     }
+
+    // Remove any remaining mapping entries pointing to this archived column
+    await connection.execute(
+      `DELETE FROM field_column_mappings WHERE column_id = ?`,
+      [columnId]
+    );
   });
 
   return findColumnById(columnId);

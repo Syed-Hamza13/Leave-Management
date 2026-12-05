@@ -21,7 +21,14 @@ const SELECT_MAPPINGS = `
     t.label AS table_label,
     t.status AS table_status,
     t.storage_kind,
-    (SELECT COUNT(*) FROM field_column_mappings fc WHERE fc.mapping_id = m.id) AS entry_count
+    (SELECT COUNT(*)
+     FROM field_column_mappings fc
+     INNER JOIN form_fields ff ON ff.id = fc.form_field_id
+     INNER JOIN field_definitions fld ON fld.id = ff.field_id
+     INNER JOIN column_definitions cd ON cd.id = fc.column_id
+     WHERE fc.mapping_id = m.id
+       AND fld.status = 'active'
+       AND cd.status = 'active') AS entry_count
   FROM form_table_mappings m
   INNER JOIN form_definitions f ON f.id = m.form_id
   INNER JOIN table_definitions t ON t.id = m.table_id

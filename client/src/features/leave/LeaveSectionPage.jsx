@@ -1,5 +1,4 @@
 import { useMemo, useState } from "react";
-import { Link } from "react-router-dom";
 
 import Badge from "../../components/ui/Badge.jsx";
 import Button from "../../components/ui/Button.jsx";
@@ -175,7 +174,10 @@ export default function LeaveSectionPage({
             const raw = row.values?.[column.key];
             const formatted =
               raw !== undefined && raw !== null && String(raw).trim() !== ""
-                ? formatRecordValue(column, raw, optionsFor(column))
+                ? formatRecordValue(raw, {
+                    storage: type?.storage ?? "string",
+                    options: optionsFor(column),
+                  })
                 : null;
 
             return (

@@ -26,6 +26,7 @@ const EMPTY = {
   isSearchable: true,
   isFilterable: true,
   isVisible: true,
+  addToForms: false,
 };
 
 function fromColumn(column) {
@@ -80,6 +81,7 @@ export default function ColumnDialog({ tableId, column, recordCount = 0, onClose
     };
 
     if (!isEdit && draft.key.trim()) payload.key = draft.key.trim();
+    if (!isEdit) payload.addToForms = Boolean(draft.addToForms);
 
     return payload;
   }
@@ -229,6 +231,15 @@ export default function ColumnDialog({ tableId, column, recordCount = 0, onClose
             checked={draft.isVisible}
             onChange={(event) => patch({ isVisible: event.target.checked })}
           />
+
+          {!isEdit ? (
+            <Checkbox
+              id="column-add-to-forms"
+              label="Also add & map a matching field on connected forms"
+              checked={Boolean(draft.addToForms)}
+              onChange={(event) => patch({ addToForms: event.target.checked })}
+            />
+          ) : null}
         </fieldset>
 
         <Textarea
