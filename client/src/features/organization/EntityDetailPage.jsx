@@ -25,7 +25,7 @@ import {
 
 import { useMetadata } from "../metadata/MetadataContext.js";
 import { usePermissions } from "../permissions/PermissionsContext.js";
-import { formatRecordValue } from "../records/recordValues.js";
+import RecordCellValue from "../records/RecordCellValue.jsx";
 import useEntryOptions from "../records/useEntryOptions.js";
 import RecordDialog from "../records/RecordDialog.jsx";
 
@@ -70,10 +70,13 @@ function ProfilePanel({ entityType, configuration, entity, canManage, onEdit }) 
       key: field.key,
       label: field.label,
       required: Boolean(field.isRequired),
-      text: formatRecordValue(columnKey ? values[columnKey] : null, {
-        storage: getDataType(field.dataType)?.storage ?? "string",
-        options: optionsFor(field),
-      }),
+      text: (
+        <RecordCellValue
+          value={columnKey ? values[columnKey] : null}
+          storage={getDataType(field.dataType)?.storage ?? "string"}
+          options={optionsFor(field, { includeInactive: true })}
+        />
+      ),
     };
   });
 
@@ -197,10 +200,11 @@ function SectionPanel({ configuration, entityId, entityActive }) {
         header: column.label,
         render: (row) => (
           <span className="text-ink-soft">
-            {formatRecordValue(row.values?.[column.key], {
-              storage: type?.storage ?? "string",
-              options: optionsFor(column),
-            })}
+            <RecordCellValue
+              value={row.values?.[column.key]}
+              storage={type?.storage ?? "string"}
+              options={optionsFor(column, { includeInactive: true })}
+            />
           </span>
         ),
       });

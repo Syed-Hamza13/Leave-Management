@@ -9,6 +9,7 @@ import TextInput from "./TextInput.jsx";
 import Textarea from "./Textarea.jsx";
 import Toggle from "./Toggle.jsx";
 import ReferencePicker from "./ReferencePicker.jsx";
+import { MONTH_OPTIONS, DAY_OPTIONS } from "./calendarOptions.js";
 
 /*
  * A stored pattern is authored by an administrator, not by a browser, so an
@@ -156,6 +157,20 @@ export default function FieldRenderer({
           options={options ?? []}
         />
       );
+
+    case "month":
+    case "days": {
+      const builtInOptions = field.dataType === "month" ? MONTH_OPTIONS : DAY_OPTIONS;
+      return (
+        <Select
+          {...shared}
+          value={value ?? ""}
+          onChange={(event) => emit(event.target.value)}
+          placeholder={field.dataType === "month" ? "Select a month…" : "Select a day…"}
+          options={options ?? builtInOptions}
+        />
+      );
+    }
 
     case "checkbox":
       return (

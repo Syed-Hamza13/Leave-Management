@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { useParams } from "react-router-dom";
+import { Link, useParams } from "react-router-dom";
 
 import Badge from "../../components/ui/Badge.jsx";
 import Button from "../../components/ui/Button.jsx";
@@ -20,11 +20,12 @@ import { usePermissions } from "../permissions/PermissionsContext.js";
 import ColumnDialog from "./ColumnDialog.jsx";
 import TableDialog from "./TableDialog.jsx";
 import LinkColumnDialog from "./LinkColumnDialog.jsx";
+import ReferenceDisplayDialog from "./ReferenceDisplayDialog.jsx";
 
 export default function TableDetailPage() {
   const { tableId } = useParams();
   const { can } = usePermissions();
-  const { getDataType, lookups } = useMetadata();
+  const { getDataType, lookups, refresh: refreshMetadata } = useMetadata();
   const toast = useToast();
 
   const canManage = can(PERMISSIONS.TABLES_MANAGE);
@@ -283,6 +284,16 @@ export default function TableDetailPage() {
             {allColumns.length === 1 ? "column" : "columns"}
           </Badge>
 
+          {canManage && table.status === "active" ? (
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => setDialog({ mode: "reference-display" })}
+            >
+              Relation display
+            </Button>
+          ) : null}
+
           {canManage ? (
             <Button size="sm" variant="secondary" onClick={() => setDialog({ mode: "table" })}>
               Edit table
@@ -306,6 +317,22 @@ export default function TableDetailPage() {
             ["Mappings", usage.mappingCount],
             ["Used as a relation", usage.relationCount],
             ["Organization sections", usage.entityConfigCount],
+            [
+              "Relation inline",
+              table.referenceConfig?.displayColumns?.length > 0
+                ? table.referenceConfig.displayColumns
+                    .map((key) => allColumns.find((c) => c.key === key)?.label ?? key)
+                    .join(", ")
+                : table.displayColumnKey
+                  ? allColumns.find((c) => c.key === table.displayColumnKey)?.label ?? table.displayColumnKey
+                  : "Default",
+            ],
+            [
+              "Hover box details",
+              table.referenceConfig?.tooltipColumns?.length > 0
+                ? `${table.referenceConfig.tooltipColumns.length} field(s)`
+                : "Off",
+            ],
           ].map(([label, value]) => (
             <div key={label}>
               <dt className="text-xs text-ink-muted">{label}</dt>
@@ -647,6 +674,20 @@ export default function TableDetailPage() {
             setDialog(null);
             toast.success(`“${saved?.label ?? "Table"}” was saved.`);
             refresh();
+          }}
+        />
+      ) : null}
+
+      {dialog?.mode === "reference-display" ? (
+        <ReferenceDisplayDialog
+          table={table}
+          columns={allColumns}
+          onClose={() => setDialog(null)}
+          onSaved={(saved) => {
+            setDialog(null);
+            toast.success(`Relation display settings saved for “${saved?.label ?? table.label}”.`);
+            refresh();
+            refreshMetadata();
           }}
         />
       ) : null}

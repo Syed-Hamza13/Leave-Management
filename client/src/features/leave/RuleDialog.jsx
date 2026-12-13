@@ -1,6 +1,7 @@
 import { useState, useEffect, useMemo } from "react";
 import Button from "../../components/ui/Button.jsx";
 import DateInput from "../../components/ui/DateInput.jsx";
+import { MONTH_OPTIONS, DAY_OPTIONS } from "../../components/ui/calendarOptions.js";
 import Modal from "../../components/ui/Modal.jsx";
 import NumberInput from "../../components/ui/NumberInput.jsx";
 import Select from "../../components/ui/Select.jsx";
@@ -154,6 +155,10 @@ function ConditionValueInput({ cond, idx, fieldMeta, onUpdate, optionsFor }) {
     let opts = [];
     if (fieldMeta?.options) {
       opts = fieldMeta.options;
+    } else if (dataType === "month") {
+      opts = MONTH_OPTIONS;
+    } else if (dataType === "days") {
+      opts = DAY_OPTIONS;
     } else if (fieldMeta?.column) {
       opts = optionsFor(fieldMeta.column) || [];
     }
@@ -179,7 +184,8 @@ function ConditionValueInput({ cond, idx, fieldMeta, onUpdate, optionsFor }) {
   }, [fieldMeta, optionsFor, cond.value]);
 
   // 1. Range / Between for Numbers
-  if (cond.operator === "between" && (dataType === "number" || fieldMeta?.key === "days")) {
+  const isNumericField = dataType === "number" || (fieldMeta?.key === "days" && dataType !== "days");
+  if (cond.operator === "between" && isNumericField) {
     const [minVal, maxVal] = parseRangeValue(cond.value);
     return (
       <div className="flex items-center gap-1.5 flex-1 min-w-[170px]">
@@ -215,7 +221,7 @@ function ConditionValueInput({ cond, idx, fieldMeta, onUpdate, optionsFor }) {
   }
 
   // 2. Single Number
-  if (dataType === "number" || fieldMeta?.key === "days") {
+  if (isNumericField) {
     const val = Array.isArray(cond.value) ? cond.value[0] ?? "" : (cond.value ?? "");
     return (
       <input
@@ -805,6 +811,8 @@ export default function RuleDialog({ open, rule, onClose, onSave, saving, onDele
         ];
       } else if (
         col.dataType === "dropdown" ||
+        col.dataType === "month" ||
+        col.dataType === "days" ||
         col.dataType === "user_reference" ||
         col.dataType === "entity_reference"
       ) {

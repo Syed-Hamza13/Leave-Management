@@ -29,6 +29,10 @@ const EMPTY = {
   helpText: "",
 };
 
+function isBooleanType(dataType) {
+  return dataType === "toggle" || dataType === "checkbox";
+}
+
 function fromField(field) {
   return {
     label: field.label ?? "",
@@ -37,7 +41,7 @@ function fromField(field) {
     dataType: field.dataType ?? "text",
     config: field.config ?? {},
     isRequired: Boolean(field.isRequired),
-    defaultValue: field.defaultValue ?? null,
+    defaultValue: isBooleanType(field.dataType) ? Boolean(field.defaultValue) : (field.defaultValue ?? null),
     helpText: field.helpText ?? "",
   };
 }
@@ -66,7 +70,11 @@ export default function FieldDialog({ field, onClose, onSaved }) {
   function changeDataType(dataType) {
     const type = getDataType(dataType);
 
-    patch({ dataType, config: { ...(type?.defaultConfig ?? {}) }, defaultValue: null });
+    patch({
+      dataType,
+      config: { ...(type?.defaultConfig ?? {}) },
+      defaultValue: isBooleanType(dataType) ? false : null,
+    });
   }
 
   function buildPayload() {
@@ -76,7 +84,7 @@ export default function FieldDialog({ field, onClose, onSaved }) {
       dataType: draft.dataType,
       config: draft.config,
       isRequired: draft.isRequired,
-      defaultValue: draft.defaultValue,
+      defaultValue: isBooleanType(draft.dataType) ? Boolean(draft.defaultValue) : draft.defaultValue,
       helpText: draft.helpText.trim() || null,
     };
 

@@ -11,6 +11,7 @@ const SELECT_TABLES = `
     t.storage_kind,
     t.physical_table,
     t.display_column_key,
+    t.reference_display_config,
     t.is_system,
     t.schema_version,
     t.status,
@@ -32,6 +33,7 @@ function mapTable(row) {
     storageKind: row.storage_kind,
     physicalTable: row.physical_table,
     displayColumnKey: row.display_column_key,
+    referenceConfig: parseJsonColumn(row.reference_display_config, null),
     isSystem: Boolean(row.is_system),
     schemaVersion: row.schema_version,
     status: row.status,
@@ -203,6 +205,11 @@ export async function updateTable(connection, id, patch, actorUserId) {
   if (patch.displayColumnKey !== undefined) {
     assignments.push("display_column_key = ?");
     params.push(patch.displayColumnKey);
+  }
+
+  if (patch.referenceConfig !== undefined) {
+    assignments.push("reference_display_config = ?");
+    params.push(patch.referenceConfig ? stringifyJsonColumn(patch.referenceConfig) : null);
   }
 
   if (patch.status !== undefined) {

@@ -24,7 +24,7 @@ import {
 import { useMetadata } from "../metadata/MetadataContext.js";
 import { usePermissions } from "../permissions/PermissionsContext.js";
 import useEntryOptions from "../records/useEntryOptions.js";
-import { formatRecordValue } from "../records/recordValues.js";
+import RecordCellValue from "../records/RecordCellValue.jsx";
 
 import BulkUpdateDialog from "./BulkUpdateDialog.jsx";
 import ResetPasswordDialog from "./ResetPasswordDialog.jsx";
@@ -223,7 +223,7 @@ export default function UsersPage() {
       header: "Roles",
       render: (row) =>
         row.roles?.length > 0 ? (
-          <div className="flex flex-wrap gap-1">
+          <div className="flex flex-wrap justify-center gap-1">
             {row.roles.map((entry) => (
               <Badge key={entry.key} tone={entry.key === "super_admin" ? "brand" : "neutral"}>
                 {entry.label}
@@ -252,10 +252,11 @@ export default function UsersPage() {
           const val = row.values?.[col.key];
           return (
             <span className="text-ink">
-              {formatRecordValue(val, {
-                storage: getDataType(col.dataType)?.storage,
-                options: optionsFor(col),
-              })}
+              <RecordCellValue
+                value={val}
+                storage={getDataType(col.dataType)?.storage}
+                options={optionsFor(col, { includeInactive: true })}
+              />
             </span>
           );
         },

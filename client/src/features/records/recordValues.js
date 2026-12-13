@@ -8,9 +8,13 @@ export function isEmptyValue(value) {
   return Array.isArray(value) && value.length === 0;
 }
 
-function referenceLabel(value, options) {
+function findOptionLabel(value, options, { numeric = false } = {}) {
   if (value === null || value === undefined || value === "") return null;
-  const match = options?.find((option) => Number(option.value) === Number(value));
+  const match = options?.find((option) =>
+    numeric
+      ? Number(option.value) === Number(value)
+      : String(option.value) === String(value)
+  );
 
   return match?.label ?? null;
 }
@@ -22,15 +26,30 @@ export function formatRecordValue(value, { storage = "string", options = null } 
 
   if (storage === "reference") {
     if (Array.isArray(value)) {
-      const labels = value.map((entry) => referenceLabel(entry, options)).filter(Boolean);
+      const labels = value
+        .map((entry) => findOptionLabel(entry, options, { numeric: true }))
+        .filter(Boolean);
       return labels.length > 0 ? labels.join(", ") : "—";
     }
 
-    const label = referenceLabel(value, options);
+    const label = findOptionLabel(value, options, { numeric: true });
     return label || "—";
   }
 
-  if (Array.isArray(value)) return value.join(", ");
+  if (Array.isArray(value)) {
+    if (options && options.length > 0) {
+      return value
+        .map((entry) => findOptionLabel(entry, options) ?? String(entry))
+        .join(", ");
+    }
+
+    return value.join(", ");
+  }
+
+  if (options && options.length > 0) {
+    const label = findOptionLabel(value, options);
+    if (label !== null) return label;
+  }
 
   return String(value);
 }
@@ -47,14 +66,19 @@ export function initialValuesFromFields(fields, entries, storedValues) {
   const values = {};
 
   for (const field of fields) {
+    const isBoolean = field.dataType === "toggle" || field.dataType === "checkbox";
+
     if (storedValues) {
       const columnKey = columnKeyByFieldKey.get(field.key);
+      const stored = columnKey ? storedValues[columnKey] : undefined;
 
-      values[field.key] = columnKey ? storedValues[columnKey] ?? null : null;
+      values[field.key] = isBoolean
+        ? Boolean(stored ?? field.defaultValue ?? false)
+        : (stored ?? null);
       continue;
     }
 
-    values[field.key] = field.defaultValue ?? null;
+    values[field.key] = isBoolean ? Boolean(field.defaultValue ?? false) : (field.defaultValue ?? null);
   }
 
   return values;

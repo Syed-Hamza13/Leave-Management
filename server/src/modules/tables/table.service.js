@@ -59,6 +59,8 @@ export async function listActiveTableSummaries() {
     storageKind: table.storageKind,
     isSystem: table.isSystem,
     columnCount: table.columnCount,
+    displayColumnKey: table.displayColumnKey,
+    referenceConfig: table.referenceConfig,
   }));
 }
 
@@ -154,15 +156,52 @@ async function assertDisplayColumn(tableId, displayColumnKey) {
   }
 }
 
+async function normalizeReferenceConfig(table, rawConfig) {
+  if (rawConfig === null) return null;
+  if (rawConfig === undefined) return undefined;
+
+  const activeColumns = await findColumnsByTableId(table.id, { includeArchived: false });
+  const allowedKeys = new Set(activeColumns.map((c) => c.key));
+
+  if (table.storageKind === "system_users") {
+    allowedKeys.add("roles");
+  }
+
+  const sanitizeList = (list) => {
+    if (!Array.isArray(list)) return [];
+    const seen = new Set();
+    const cleaned = [];
+    for (const key of list) {
+      const trimmed = String(key || "").trim();
+      if (!trimmed || seen.has(trimmed)) continue;
+      if (!allowedKeys.has(trimmed)) {
+        throw badRequest(`Column "${trimmed}" is not active on this table.`, {
+          code: "INVALID_REFERENCE_CONFIG_COLUMN",
+        });
+      }
+      seen.add(trimmed);
+      cleaned.push(trimmed);
+    }
+    return cleaned;
+  };
+
+  return {
+    displayColumns: sanitizeList(rawConfig.displayColumns),
+    tooltipColumns: sanitizeList(rawConfig.tooltipColumns),
+    separator: rawConfig.separator || "space",
+  };
+}
+
 export async function updateTableDefinition(tableId, patch, actor) {
   const current = await getTable(tableId, { includeColumns: false });
+  const resolvedTableId = current.id;
 
   if (patch.status === "archived") {
     if (current.isSystem) {
       throw conflict("System tables cannot be archived.", { code: "SYSTEM_TABLE_LOCKED" });
     }
 
-    const recordCount = await countRecordsForTable(tableId);
+    const recordCount = await countRecordsForTable(resolvedTableId);
 
     if (recordCount > 0) {
       throw conflict(
@@ -171,7 +210,7 @@ export async function updateTableDefinition(tableId, patch, actor) {
       );
     }
 
-    const mappingCount = await countMappingsForTable(tableId);
+    const mappingCount = await countMappingsForTable(resolvedTableId);
 
     if (mappingCount > 0) {
       throw conflict(
@@ -180,7 +219,7 @@ export async function updateTableDefinition(tableId, patch, actor) {
       );
     }
 
-    const relationCount = await countColumnsUsingRelation(tableId);
+    const relationCount = await countColumnsUsingRelation(resolvedTableId);
 
     if (relationCount > 0) {
       throw conflict(
@@ -189,7 +228,7 @@ export async function updateTableDefinition(tableId, patch, actor) {
       );
     }
 
-    const configCount = await countEntityConfigurationsForTable(tableId);
+    const configCount = await countEntityConfigurationsForTable(resolvedTableId);
 
     if (configCount > 0) {
       throw conflict(
@@ -200,14 +239,26 @@ export async function updateTableDefinition(tableId, patch, actor) {
   }
 
   if (patch.displayColumnKey !== undefined) {
-    await assertDisplayColumn(tableId, patch.displayColumnKey);
+    await assertDisplayColumn(resolvedTableId, patch.displayColumnKey);
   }
+
+  let normalizedReferenceConfig;
+  if (patch.referenceConfig !== undefined) {
+    normalizedReferenceConfig = await normalizeReferenceConfig(current, patch.referenceConfig);
+  }
+
+  const nextPatch = {
+    ...patch,
+    ...(normalizedReferenceConfig !== undefined
+      ? { referenceConfig: normalizedReferenceConfig }
+      : {}),
+  };
 
   const changed = await withTransaction(async (connection) => {
     const didUpdate = await updateTable(
       connection,
-      tableId,
-      patch,
+      resolvedTableId,
+      nextPatch,
       actor?.userId ?? null
     );
 
@@ -217,7 +268,7 @@ export async function updateTableDefinition(tableId, patch, actor) {
         actorUserId: actor?.userId ?? null,
         action: patch.status === "archived" ? "table.archive" : "table.update",
         entityType: "table",
-        entityId: tableId,
+        entityId: resolvedTableId,
         summary: { changedKeys: Object.keys(patch) },
         ipAddress: actor?.ipAddress ?? null,
         userAgent: actor?.userAgent ?? null,
@@ -231,7 +282,7 @@ export async function updateTableDefinition(tableId, patch, actor) {
     throw badRequest("No changes were supplied.", { code: "NO_CHANGES" });
   }
 
-  return getTable(tableId);
+  return getTable(resolvedTableId);
 }
 
 export async function archiveTable(tableId, actor) {

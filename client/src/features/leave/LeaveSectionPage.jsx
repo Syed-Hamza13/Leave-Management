@@ -24,8 +24,8 @@ import {
 
 import { useMetadata } from "../metadata/MetadataContext.js";
 import { usePermissions } from "../permissions/PermissionsContext.js";
+import RecordCellValue from "../records/RecordCellValue.jsx";
 import RecordDialog from "../records/RecordDialog.jsx";
-import { formatRecordValue } from "../records/recordValues.js";
 import useEntryOptions from "../records/useEntryOptions.js";
 
 import SectionConfigDialog from "./SectionConfigDialog.jsx";
@@ -172,17 +172,23 @@ export default function LeaveSectionPage({
           alwaysVisible: isPrimary,
           render: (row) => {
             const raw = row.values?.[column.key];
-            const formatted =
-              raw !== undefined && raw !== null && String(raw).trim() !== ""
-                ? formatRecordValue(raw, {
-                    storage: type?.storage ?? "string",
-                    options: optionsFor(column),
-                  })
-                : null;
+            const isEmpty =
+              raw === undefined ||
+              raw === null ||
+              String(raw).trim() === "" ||
+              (Array.isArray(raw) && raw.length === 0);
 
             return (
               <span className={isPrimary ? "font-medium text-ink" : "text-ink-soft"}>
-                {formatted ?? <span className="text-ink-muted">—</span>}
+                {isEmpty ? (
+                  <span className="text-ink-muted">—</span>
+                ) : (
+                  <RecordCellValue
+                    value={raw}
+                    storage={type?.storage ?? "string"}
+                    options={optionsFor(column, { includeInactive: true })}
+                  />
+                )}
               </span>
             );
           },

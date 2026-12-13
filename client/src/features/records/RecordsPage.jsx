@@ -23,6 +23,7 @@ import { records as recordsApi, tables as tablesApi } from "../../services/resou
 import { useMetadata } from "../metadata/MetadataContext.js";
 import { usePermissions } from "../permissions/PermissionsContext.js";
 
+import RecordCellValue from "./RecordCellValue.jsx";
 import RecordDialog from "./RecordDialog.jsx";
 import { formatRecordValue } from "./recordValues.js";
 import useEntryOptions from "./useEntryOptions.js";
@@ -130,13 +131,23 @@ export default function RecordsPage() {
   );
 
   function facetLoader(column) {
+    const type = getDataType(column.dataType);
     return ({ search: facetSearch, page: facetPage, pageSize }) =>
       recordsApi
         .facets(tableId, { column: column.key, search: facetSearch, page: facetPage, pageSize })
-        .then((response) => ({
-          items: (response?.data ?? []).map((value) => ({ value, label: String(value) })),
-          total: response?.meta?.total ?? 0,
-        }));
+        .then((response) => {
+          const opts = optionsFor(column, { includeInactive: true });
+          return {
+            items: (response?.data ?? []).map((value) => ({
+              value,
+              label: formatRecordValue(value, {
+                storage: type?.storage ?? "string",
+                options: opts,
+              }),
+            })),
+            total: response?.meta?.total ?? 0,
+          };
+        });
   }
 
   function applyFilter(filter) {
@@ -195,10 +206,11 @@ export default function RecordsPage() {
         sortable: true,
         render: (row) => (
           <span className="text-ink-soft">
-            {formatRecordValue(row.values?.[column.key], {
-              storage: type?.storage ?? "string",
-              options: optionsFor(column),
-            })}
+            <RecordCellValue
+              value={row.values?.[column.key]}
+              storage={type?.storage ?? "string"}
+              options={optionsFor(column, { includeInactive: true })}
+            />
           </span>
         ),
       });

@@ -207,7 +207,7 @@ function MappingEditor({ formId, tableId }) {
   const dirty = draft !== null || label.trim() !== "";
 
   return (
-    <div className="space-y-5">
+    <div className="flex-1 min-h-0 w-full overflow-y-auto space-y-5 pr-1 pb-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
           <p className="text-xs text-ink-muted">

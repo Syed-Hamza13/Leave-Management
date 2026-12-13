@@ -49,6 +49,14 @@ export const updateTableSchema = z
       .regex(/^[a-z][a-z0-9_]{1,62}$/)
       .nullable()
       .optional(),
+    referenceConfig: z
+      .object({
+        displayColumns: z.array(z.string().trim().min(1).max(63)).max(10).optional(),
+        tooltipColumns: z.array(z.string().trim().min(1).max(63)).max(20).optional(),
+        separator: z.enum(["space", "dot", "comma", "dash"]).optional(),
+      })
+      .nullable()
+      .optional(),
     status: z.enum(["active", "archived"]).optional(),
   })
   .refine((value) => Object.keys(value).length > 0, {

@@ -75,7 +75,7 @@ export default function DataTable({
             <tr className="border-b border-line bg-surface-sunken">
               {visible.map((column) => {
                 const isSorted = sort?.key === column.key;
-                const align = ALIGN[column.align] ?? ALIGN.left;
+                const align = ALIGN[column.align] ?? ALIGN.center;
                 const canReorder = Boolean(onReorderColumns && !column.alwaysVisible && !column.isFixed);
                 const isDragging = draggedColKey === column.key;
                 const isOver = dragOverColKey === column.key && draggedColKey !== column.key;
@@ -137,26 +137,30 @@ export default function DataTable({
                       isDragging ? "opacity-30 bg-surface-sunken" : ""
                     } ${
                       isOver ? "border-l-2 border-brand bg-brand/5" : ""
-                    } ${canReorder ? "cursor-grab active:cursor-grabbing hover:bg-surface-sunken/80" : ""}`}
+                    } ${
+                      canReorder
+                        ? "group/col relative cursor-grab active:cursor-grabbing hover:bg-surface-sunken/80"
+                        : ""
+                    }`}
                     title={canReorder ? "Drag column header to reorder" : undefined}
                   >
-                    <div className="inline-flex items-center gap-1.5">
-                      {canReorder ? (
-                        <svg
-                          className="w-3 h-3 opacity-0 group-hover:opacity-60 text-ink-muted hover:opacity-100 shrink-0"
-                          aria-hidden="true"
-                          viewBox="0 0 24 24"
-                          fill="currentColor"
-                        >
-                          <circle cx="9" cy="5" r="2" />
-                          <circle cx="9" cy="12" r="2" />
-                          <circle cx="9" cy="19" r="2" />
-                          <circle cx="15" cy="5" r="2" />
-                          <circle cx="15" cy="12" r="2" />
-                          <circle cx="15" cy="19" r="2" />
-                        </svg>
-                      ) : null}
+                    {canReorder ? (
+                      <svg
+                        className="pointer-events-none absolute left-1 top-1/2 h-3 w-3 -translate-y-1/2 text-ink-muted opacity-0 transition-opacity group-hover/col:opacity-70"
+                        aria-hidden="true"
+                        viewBox="0 0 24 24"
+                        fill="currentColor"
+                      >
+                        <circle cx="9" cy="5" r="2" />
+                        <circle cx="9" cy="12" r="2" />
+                        <circle cx="9" cy="19" r="2" />
+                        <circle cx="15" cy="5" r="2" />
+                        <circle cx="15" cy="12" r="2" />
+                        <circle cx="15" cy="19" r="2" />
+                      </svg>
+                    ) : null}
 
+                    <div className="inline-flex items-center">
                       {column.sortable && onSortChange ? (
                         <button
                           type="button"
@@ -240,7 +244,7 @@ export default function DataTable({
                     <td
                       key={column.key}
                       className={`px-4 py-3 align-middle text-ink ${
-                        ALIGN[column.align] ?? ALIGN.left
+                        ALIGN[column.align] ?? ALIGN.center
                       } ${column.className ?? ""}`}
                     >
                       {column.render ? column.render(row) : row?.[column.key]}

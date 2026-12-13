@@ -21,6 +21,7 @@ import { organization as organizationApi, tables as tablesApi } from "../../serv
 
 import { useMetadata } from "../metadata/MetadataContext.js";
 import { usePermissions } from "../permissions/PermissionsContext.js";
+import RecordCellValue from "../records/RecordCellValue.jsx";
 import { formatRecordValue } from "../records/recordValues.js";
 import useEntryOptions from "../records/useEntryOptions.js";
 
@@ -146,17 +147,16 @@ export default function EntityTypePage() {
           alwaysVisible: isPrimary,
           render: (row) => {
             const raw = row.profile?.values?.[column.key] ?? row.values?.[column.key];
-            const formatted =
-              raw !== undefined && raw !== null && String(raw).trim() !== ""
-                ? formatRecordValue(raw, {
-                    storage: type?.storage ?? "string",
-                    options: optionsFor(column),
-                  })
-                : isPrimary
-                ? row.name
-                : "—";
 
             if (isPrimary) {
+              const formatted =
+                raw !== undefined && raw !== null && String(raw).trim() !== ""
+                  ? formatRecordValue(raw, {
+                      storage: type?.storage ?? "string",
+                      options: optionsFor(column, { includeInactive: true }),
+                    })
+                  : row.name;
+
               return (
                 <Link
                   to={`/organization/entities/${row.id}`}
@@ -167,7 +167,25 @@ export default function EntityTypePage() {
               );
             }
 
-            return <span className="text-ink-soft">{formatted}</span>;
+            const isEmpty =
+              raw === undefined ||
+              raw === null ||
+              String(raw).trim() === "" ||
+              (Array.isArray(raw) && raw.length === 0);
+
+            return (
+              <span className="text-ink-soft">
+                {isEmpty ? (
+                  "—"
+                ) : (
+                  <RecordCellValue
+                    value={raw}
+                    storage={type?.storage ?? "string"}
+                    options={optionsFor(column, { includeInactive: true })}
+                  />
+                )}
+              </span>
+            );
           },
         });
       });

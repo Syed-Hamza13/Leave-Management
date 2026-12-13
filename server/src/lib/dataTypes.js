@@ -32,6 +32,35 @@ const BOOLEAN_STRINGS = new Set([
   "off",
 ]);
 
+const MONTH_NAMES = [
+  "January",
+  "February",
+  "March",
+  "April",
+  "May",
+  "June",
+  "July",
+  "August",
+  "September",
+  "October",
+  "November",
+  "December",
+];
+const MONTH_BY_LOWER = new Map(MONTH_NAMES.map((name) => [name.toLowerCase(), name]));
+
+const DAY_NAMES = [
+  "Monday",
+  "Tuesday",
+  "Wednesday",
+  "Thursday",
+  "Friday",
+  "Saturday",
+  "Sunday",
+];
+const DAY_BY_LOWER = new Map(DAY_NAMES.map((name) => [name.toLowerCase(), name]));
+
+const emptyConfigSchema = z.object({});
+
 function isEmptyValue(value) {
   return value === undefined || value === null || value === "";
 }
@@ -270,6 +299,20 @@ function coerceDropdown(value, config, label) {
   return { ok: true, value: option, requiresMembershipCheck: true };
 }
 
+function coerceChoice(value, lookupMap, validList, label) {
+  if (typeof value !== "string" || !value.trim()) {
+    return typeError(`${label} must select an option.`);
+  }
+
+  const canonical = lookupMap.get(value.trim().toLowerCase());
+
+  if (!canonical) {
+    return typeError(`${label} must be one of: ${validList.join(", ")}.`);
+  }
+
+  return { ok: true, value: canonical };
+}
+
 function coerceReference(value, config, label) {
   const allowMultiple = Boolean(config?.allowMultiple);
 
@@ -417,6 +460,30 @@ export const DATA_TYPES = [
     configSchema: dropdownConfigSchema,
     configFields: [{ key: "dropdownId", label: "Option set", type: "dropdown-ref" }],
     coerce: coerceDropdown,
+    defaultConfig: {},
+  },
+  {
+    key: "month",
+    label: "Month",
+    description: "Select a month from January to December.",
+    storage: STORAGE.STRING,
+    input: "month",
+    configSchema: emptyConfigSchema,
+    configFields: [],
+    options: MONTH_NAMES.map((name) => ({ value: name, label: name })),
+    coerce: (value, _config, label) => coerceChoice(value, MONTH_BY_LOWER, MONTH_NAMES, label),
+    defaultConfig: {},
+  },
+  {
+    key: "days",
+    label: "Days",
+    description: "Select a day of the week (Monday to Sunday).",
+    storage: STORAGE.STRING,
+    input: "days",
+    configSchema: emptyConfigSchema,
+    configFields: [],
+    options: DAY_NAMES.map((name) => ({ value: name, label: name })),
+    coerce: (value, _config, label) => coerceChoice(value, DAY_BY_LOWER, DAY_NAMES, label),
     defaultConfig: {},
   },
   {
@@ -635,6 +702,24 @@ export function isMappingCompatible(source, target) {
     }
   }
 
+  const fixedChoiceTypes = new Set(["month", "days"]);
+  if (fixedChoiceTypes.has(targetType.key) && sourceType.key !== targetType.key) {
+    return {
+      compatible: false,
+      reason: `Only a ${targetType.label} field can map to a ${targetType.label} column.`,
+    };
+  }
+  if (
+    fixedChoiceTypes.has(sourceType.key) &&
+    targetType.key !== sourceType.key &&
+    targetType.key !== "text"
+  ) {
+    return {
+      compatible: false,
+      reason: `${sourceType.label} values cannot be mapped to a ${targetType.label} column.`,
+    };
+  }
+
   if (sourceType.storage === STORAGE.REFERENCE) {
     if (sourceType.key !== targetType.key) {
       return {
@@ -701,6 +786,7 @@ export function describeDataTypes() {
     input: type.input,
     configFields: type.configFields,
     defaultConfig: type.defaultConfig || {},
+    options: type.options || undefined,
     filterOperators: FILTER_OPERATORS[type.storage],
   }));
 }
