@@ -28,6 +28,7 @@ import SettingsPage from "../features/settings/SettingsPage.jsx";
 import TableDetailPage from "../features/tables/TableDetailPage.jsx";
 import TablesPage from "../features/tables/TablesPage.jsx";
 import UsersPage from "../features/users/UsersPage.jsx";
+import LeaveAllocationsPage from "../features/leave/LeaveAllocationsPage.jsx";
 import LeaveSectionPage from "../features/leave/LeaveSectionPage.jsx";
 import LeaveRequestsPage from "../features/leave/LeaveRequestsPage.jsx";
 import LeaveRulesPage from "../features/leave/LeaveRulesPage.jsx";
@@ -341,6 +342,19 @@ const router = createBrowserRouter([
               {
                 path: "leave/balance",
                 element: <Navigate to="/leave/balances" replace />,
+              },
+              {
+                path: "leave/allocations",
+                ...screen({
+                  permission: PERMISSIONS.RECORDS_VIEW,
+                  label: "Viewing leave allocations",
+                  element: <LeaveAllocationsPage />,
+                  handle: {
+                    title: "Leave Allocation & Eligibility",
+                    description:
+                      "Assign employee leave quotas, configure dynamic eligibility rules, and manage mid-year balances.",
+                  },
+                }),
               },
               {
                 path: "leave/rules",

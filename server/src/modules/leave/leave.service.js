@@ -32,6 +32,7 @@ import {
   deductLeaveBalance,
   getLeaveBalanceTableId,
 } from "./leave.balance.service.js";
+import { getMyLeaveBalances } from "./leave.allocation.service.js";
 import {
   findLeaveRules,
   saveLeaveRules as repoSaveLeaveRules,
@@ -180,6 +181,15 @@ async function loadApplicantUser(userId) {
   };
 }
 
+export async function getMyLeaveBalancesForUser(
+  userId,
+  year = new Date().getFullYear(),
+  month = null
+) {
+  const applicant = await loadApplicantUser(userId);
+  return getMyLeaveBalances({ applicant, year, month });
+}
+
 /**
  * Previews a leave request calculation and routing without persisting.
  */
@@ -221,6 +231,10 @@ export async function previewLeaveRequest({
     leaveType,
     days: durationInfo.calculatedDays,
     session: effectiveSession,
+    applicant,
+    startDate: durationInfo.startDate,
+    endDate: durationInfo.endDate,
+    breakdown: durationInfo.breakdown,
   });
 
   const rules = await findLeaveRules();
@@ -313,6 +327,18 @@ export async function submitLeaveRequest({
     isEmergency,
   });
 
+  if (preview.balance?.isEligible === false) {
+    throw badRequest(preview.balance.message || `You are not eligible to apply for ${leaveType}.`, {
+      code: "LEAVE_NOT_ELIGIBLE",
+    });
+  }
+
+  if (preview.balance?.hasBalance === false) {
+    throw badRequest(preview.balance.message || `Insufficient ${leaveType} balance.`, {
+      code: "INSUFFICIENT_LEAVE_BALANCE",
+    });
+  }
+
   const tableId = await getLeaveRequestsTableId();
   const initialStatus = preview.approval.requiresApproval ? "Pending Approval" : "Approved";
   const assignedApproverId =
@@ -344,6 +370,14 @@ export async function submitLeaveRequest({
     rule_id: preview.matchedRule?.id || null,
     rule_name: preview.matchedRule?.name || null,
     approver_remarks: null,
+    paid_units: preview.balance?.paidUnits ?? preview.balance?.deductionAmount ?? preview.duration.calculatedDays,
+    lwp_units: preview.balance?.lwpUnits ?? 0,
+    paid_days: preview.balance?.paidDays ?? preview.duration.calculatedDays,
+    lwp_days: preview.balance?.lwpDays ?? 0,
+    lwp_converted: Boolean(preview.balance?.hasLwpOverflow),
+    leave_unit: preview.balance?.leaveUnit || "days",
+    monthly_paid_breakdown: preview.balance?.monthlyBreakdown || null,
+    balance_breakdown_message: preview.balance?.message || null,
   };
 
   const leaveSettings = await findLeaveSettings();
@@ -372,13 +406,15 @@ export async function submitLeaveRequest({
 
     const insertId = result.insertId;
 
-    // If auto-approved (e.g. Short Leave), deduct balance right away
+    // If auto-approved (e.g. Short Leave), deduct only paid units right away
     if (initialStatus === "Approved") {
       await deductLeaveBalance(conn, {
         userId: applicantId,
         leaveType,
         days: preview.duration.calculatedDays,
         session: effectiveSession,
+        deductionUnits: preview.balance?.paidUnits ?? null,
+        year: Number(String(preview.duration.startDate || "").slice(0, 4)) || null,
         actorUserId: actorUserId ?? applicantId,
       });
 
@@ -836,12 +872,17 @@ export async function approveLeaveRequest({ requestId, remarks = "", actorUserId
       [stringifyJsonColumn(updatedValues), actorUserId, requestId]
     );
 
-    // Deduct leave balance ledger
+    // Deduct paid leave balance ledger (excluding any LWP overflow portion)
     await deductLeaveBalance(conn, {
       userId: Number(values.applicant),
       leaveType: values.leave_type,
       days: Number(values.days),
       session: values.session,
+      deductionUnits:
+        values.paid_units !== undefined && values.paid_units !== null
+          ? Number(values.paid_units)
+          : null,
+      year: Number(String(values.start_date || "").slice(0, 4)) || null,
       actorUserId,
     });
 

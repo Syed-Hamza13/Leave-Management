@@ -221,6 +221,17 @@ export const leave = {
 
   getSettings: () => api("/leave/settings"),
   saveSettings: (payload) => post("/leave/settings", payload),
+
+  myBalances: (params) => api(`/leave/my-balances${toQuery(params)}`),
+  getAllocations: (params) => api(`/leave/allocations${toQuery(params)}`),
+  initializeBalances: (payload) => post("/leave/allocations/initialize", payload),
+  adjustBalance: (payload) => post("/leave/allocations/adjust", payload),
+  bulkAdjustBalances: (payload) => post("/leave/allocations/bulk-adjust", payload),
+  getEligibility: () => api("/leave/eligibility"),
+  saveEligibility: (rules) => post("/leave/eligibility", { rules }),
+  previewEligibility: (payload) => post("/leave/eligibility/preview", payload),
+  getUsagePolicies: () => api("/leave/usage-policies"),
+  saveUsagePolicies: (policies) => post("/leave/usage-policies", { policies }),
 };
 
 export const notifications = {

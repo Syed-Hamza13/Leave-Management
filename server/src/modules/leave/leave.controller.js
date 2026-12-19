@@ -5,6 +5,12 @@ import {
   leaveActionSchema,
   leaveRulesSchema,
   leaveSettingsSchema,
+  initializeBalancesSchema,
+  adjustBalanceSchema,
+  bulkAdjustBalancesSchema,
+  saveEligibilityRulesSchema,
+  previewEligibilitySchema,
+  saveUsagePoliciesSchema,
 } from "./leave.validation.js";
 import {
   previewLeaveRequest,
@@ -20,7 +26,19 @@ import {
   saveHolidays,
   getLeaveSettings,
   saveLeaveSettings,
+  getMyLeaveBalancesForUser,
 } from "./leave.service.js";
+import {
+  getAllocationOverview,
+  initializeUserBalances,
+  upsertUserBalance,
+  bulkUpsertUserBalances,
+  getEligibilityRules,
+  saveEligibilityRules,
+  previewEligibilityRule,
+  getUsagePolicies,
+  saveUsagePolicies,
+} from "./leave.allocation.service.js";
 
 function getActorUserId(req) {
   return req.session?.user?.id ?? null;
@@ -195,6 +213,118 @@ export async function saveLeaveSettingsHandler(req, res, next) {
     const actorUserId = getActorUserId(req);
 
     const saved = await saveLeaveSettings(settings, actorUserId);
+    return ok(res, saved);
+  } catch (error) {
+    return next(error);
+  }
+}
+
+export async function getMyBalancesHandler(req, res, next) {
+  try {
+    const userId = getActorUserId(req);
+    const year = req.query.year ? Number(req.query.year) : new Date().getFullYear();
+    const month = req.query.month ? Number(req.query.month) : null;
+
+    const balances = await getMyLeaveBalancesForUser(userId, year, month);
+    return ok(res, balances);
+  } catch (error) {
+    return next(error);
+  }
+}
+
+export async function getAllocationOverviewHandler(req, res, next) {
+  try {
+    const year = req.query.year ? Number(req.query.year) : new Date().getFullYear();
+
+    const overview = await getAllocationOverview({ year });
+    return ok(res, overview);
+  } catch (error) {
+    return next(error);
+  }
+}
+
+export async function initializeBalancesHandler(req, res, next) {
+  try {
+    const payload = initializeBalancesSchema.parse(req.body || {});
+    const actorUserId = getActorUserId(req);
+
+    const result = await initializeUserBalances({ ...payload, actorUserId });
+    return ok(res, result);
+  } catch (error) {
+    return next(error);
+  }
+}
+
+export async function adjustBalanceHandler(req, res, next) {
+  try {
+    const payload = adjustBalanceSchema.parse(req.body);
+    const actorUserId = getActorUserId(req);
+
+    const result = await upsertUserBalance({ ...payload, actorUserId });
+    return ok(res, result);
+  } catch (error) {
+    return next(error);
+  }
+}
+
+export async function bulkAdjustBalancesHandler(req, res, next) {
+  try {
+    const payload = bulkAdjustBalancesSchema.parse(req.body);
+    const actorUserId = getActorUserId(req);
+
+    const result = await bulkUpsertUserBalances({ ...payload, actorUserId });
+    return ok(res, result);
+  } catch (error) {
+    return next(error);
+  }
+}
+
+export async function getEligibilityRulesHandler(req, res, next) {
+  try {
+    const rules = await getEligibilityRules();
+    return ok(res, rules);
+  } catch (error) {
+    return next(error);
+  }
+}
+
+export async function saveEligibilityRulesHandler(req, res, next) {
+  try {
+    const { rules } = saveEligibilityRulesSchema.parse(req.body);
+    const actorUserId = getActorUserId(req);
+
+    const saved = await saveEligibilityRules(rules, actorUserId);
+    return ok(res, saved);
+  } catch (error) {
+    return next(error);
+  }
+}
+
+export async function previewEligibilityHandler(req, res, next) {
+  try {
+    const payload = previewEligibilitySchema.parse(req.body || {});
+    const result = await previewEligibilityRule(payload);
+    return ok(res, result);
+  } catch (error) {
+    return next(error);
+  }
+}
+
+export async function getUsagePoliciesHandler(req, res, next) {
+  try {
+    const policies = await getUsagePolicies();
+    return ok(res, policies);
+  } catch (error) {
+    return next(error);
+  }
+}
+
+export async function saveUsagePoliciesHandler(req, res, next) {
+  try {
+    const { policies } = saveUsagePoliciesSchema.parse(req.body);
+    const actorUserId = getActorUserId(req);
+
+    const saved = await saveUsagePolicies(policies, actorUserId);
     return ok(res, saved);
   } catch (error) {
     return next(error);

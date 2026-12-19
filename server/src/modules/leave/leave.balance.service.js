@@ -1,11 +1,202 @@
 import { db } from "../../config/database.js";
-import { parseJsonColumn, stringifyJsonColumn } from "../../lib/jsonColumn.js";
+import { parseJsonColumn } from "../../lib/jsonColumn.js";
 import { findSectionConfigRow } from "../sections/sectionConfig.repository.js";
 import { findTableByKey } from "../tables/table.repository.js";
+import {
+  computeClosingBalance,
+  computeUnitDeduction,
+  findEligibilityRuleForType,
+  findUsagePolicyForType,
+  getEligibilityRules,
+  getLeaveTypesCatalog,
+  getUsagePolicies,
+  isApplicantEligibleForLeaveType,
+  resolveMonthlyCapForMonth,
+  roundAmount,
+} from "./leave.allocation.service.js";
+
+const MONTH_LABELS = [
+  "",
+  "January",
+  "February",
+  "March",
+  "April",
+  "May",
+  "June",
+  "July",
+  "August",
+  "September",
+  "October",
+  "November",
+  "December",
+];
+
+function formatUnitLabel(unit) {
+  const s = String(unit || "days").trim();
+  return s ? s.charAt(0).toUpperCase() + s.slice(1) : "Days";
+}
+
+function getMonthLabelFromYm(ym) {
+  const m = Number(String(ym || "").slice(5, 7));
+  return MONTH_LABELS[m] || ym;
+}
+
+function resolveTargetYear(startDate) {
+  const y = Number(String(startDate || "").slice(0, 4));
+  return Number.isFinite(y) && y > 2000 ? y : new Date().getFullYear();
+}
 
 /**
- * Resolves the tableId used for storing leave balances.
- * Looks first in section_config:leave-balance, then falls back to table_key 'leave_balances' or 'leave_balance'.
+ * Splits totalUnits across YYYY-MM buckets using counted breakdown dates or date span fallback.
+ */
+function buildRequestMonthBuckets({ startDate, endDate, breakdown, totalUnits, leaveUnit }) {
+  const fallbackYm = String(startDate || new Date().toISOString().slice(0, 10)).slice(0, 7);
+  const map = new Map();
+
+  if (totalUnits <= 0) return map;
+
+  if (String(leaveUnit || "").toLowerCase() === "hours" || !Array.isArray(breakdown) || breakdown.length === 0) {
+    // Legacy or simple date range span across months if different months
+    const startYm = String(startDate || "").slice(0, 7);
+    const endYm = String(endDate || startDate || "").slice(0, 7);
+    if (!startYm || !endYm || startYm === endYm || String(leaveUnit || "").toLowerCase() === "hours") {
+      map.set(fallbackYm, roundAmount(totalUnits));
+      return map;
+    }
+
+    const start = new Date(startDate);
+    const end = new Date(endDate);
+    if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || end < start) {
+      map.set(fallbackYm, roundAmount(totalUnits));
+      return map;
+    }
+
+    const counts = new Map();
+    let totalCount = 0;
+    const cursor = new Date(start);
+    while (cursor <= end) {
+      const ym = `${cursor.getFullYear()}-${String(cursor.getMonth() + 1).padStart(2, "0")}`;
+      counts.set(ym, (counts.get(ym) || 0) + 1);
+      totalCount += 1;
+      cursor.setDate(cursor.getDate() + 1);
+    }
+
+    let allocated = 0;
+    const entries = [...counts.entries()];
+    entries.forEach(([ym, cnt], idx) => {
+      const share =
+        idx === entries.length - 1
+          ? roundAmount(totalUnits - allocated)
+          : roundAmount((totalUnits * cnt) / totalCount);
+      allocated = roundAmount(allocated + share);
+      map.set(ym, share);
+    });
+    return map;
+  }
+
+  const counted = breakdown.filter((d) => d.isCounted);
+  if (counted.length === 0) {
+    map.set(fallbackYm, roundAmount(totalUnits));
+    return map;
+  }
+
+  const countsByYm = new Map();
+  for (const d of counted) {
+    const ym = String(d.date || "").slice(0, 7) || fallbackYm;
+    countsByYm.set(ym, (countsByYm.get(ym) || 0) + 1);
+  }
+
+  const entries = [...countsByYm.entries()];
+  const totalCounted = counted.length;
+  let allocated = 0;
+
+  entries.forEach(([ym, cnt], idx) => {
+    const share =
+      idx === entries.length - 1
+        ? roundAmount(totalUnits - allocated)
+        : roundAmount((totalUnits * cnt) / totalCounted);
+    allocated = roundAmount(allocated + share);
+    map.set(ym, share);
+  });
+
+  return map;
+}
+
+/**
+ * Loads paid units already applied (Pending Approval / Approved) by user & leave type per month.
+ */
+async function loadActiveUsageByMonth({ userId, leaveType, leaveUnit, year }) {
+  const usedByMonth = new Map();
+  let pendingPaidInYear = 0;
+
+  const requestsTable = await findTableByKey("leave_requests");
+  if (!requestsTable || requestsTable.status !== "active") {
+    return { usedByMonth, pendingPaidInYear };
+  }
+
+  const [rows] = await db.execute(
+    `
+      SELECT data
+      FROM table_records
+      WHERE table_id = ?
+        AND status = 'active'
+        AND CAST(JSON_UNQUOTE(JSON_EXTRACT(data, '$.applicant')) AS UNSIGNED) = ?
+        AND JSON_UNQUOTE(JSON_EXTRACT(data, '$.status')) IN ('Approved', 'Pending Approval')
+        AND LOWER(JSON_UNQUOTE(JSON_EXTRACT(data, '$.leave_type'))) = LOWER(?)
+    `,
+    [Number(requestsTable.id), Number(userId), leaveType]
+  );
+
+  const yearPrefix = `${year}-`;
+
+  for (const row of rows) {
+    const val = parseJsonColumn(row.data, {});
+    const isPending = val.status === "Pending Approval";
+
+    if (val.monthly_paid_breakdown && typeof val.monthly_paid_breakdown === "object") {
+      for (const [ym, rawUnits] of Object.entries(val.monthly_paid_breakdown)) {
+        if (!String(ym).startsWith(yearPrefix)) continue;
+        const u = Number(rawUnits) || 0;
+        if (u <= 0) continue;
+        usedByMonth.set(ym, roundAmount((usedByMonth.get(ym) || 0) + u));
+        if (isPending) pendingPaidInYear = roundAmount(pendingPaidInYear + u);
+      }
+      continue;
+    }
+
+    if (!String(val.start_date || "").startsWith(yearPrefix)) continue;
+
+    const paidUnits =
+      val.paid_units !== undefined && val.paid_units !== null
+        ? Number(val.paid_units) || 0
+        : computeUnitDeduction({
+            leaveUnit,
+            days: Number(val.days ?? 0),
+            session: val.session || "full_day",
+          });
+
+    if (paidUnits <= 0) continue;
+
+    const buckets = buildRequestMonthBuckets({
+      startDate: val.start_date,
+      endDate: val.end_date,
+      breakdown: null,
+      totalUnits: paidUnits,
+      leaveUnit,
+    });
+
+    for (const [ym, u] of buckets.entries()) {
+      if (!ym.startsWith(yearPrefix)) continue;
+      usedByMonth.set(ym, roundAmount((usedByMonth.get(ym) || 0) + u));
+      if (isPending) pendingPaidInYear = roundAmount(pendingPaidInYear + u);
+    }
+  }
+
+  return { usedByMonth, pendingPaidInYear };
+}
+
+/**
+ * Resolves the active Leave Balance & Types catalog table ID.
  */
 export async function getLeaveBalanceTableId() {
   const sectionRow = await findSectionConfigRow("leave-balance");
@@ -24,140 +215,385 @@ export async function getLeaveBalanceTableId() {
 }
 
 /**
- * Finds user balance record for a specific leave type and year.
+ * Checks eligibility, monthly usage limits, LWP conversion, and remaining balance for a leave request.
  */
-export async function findUserBalanceRecord({ userId, leaveType, year, tableId }) {
-  const targetTableId = tableId || (await getLeaveBalanceTableId());
-  if (!targetTableId) return null;
+export async function checkLeaveBalance({
+  userId,
+  leaveType,
+  days,
+  session = "full_day",
+  applicant = null,
+  startDate = null,
+  endDate = null,
+  breakdown = null,
+}) {
+  const currentYear = resolveTargetYear(startDate);
+  const normalizedType = String(leaveType || "").trim();
 
-  const currentYear = year || new Date().getFullYear();
+  const [catalog, rules, usagePolicies, allocResult] = await Promise.all([
+    getLeaveTypesCatalog(),
+    getEligibilityRules(),
+    getUsagePolicies(),
+    db.execute(
+      `
+        SELECT *
+        FROM user_leave_balances
+        WHERE user_id = ?
+          AND LOWER(leave_type) = LOWER(?)
+          AND year = ?
+        LIMIT 1
+      `,
+      [userId, normalizedType, currentYear]
+    ),
+  ]);
 
-  const [rows] = await db.execute(
+  const lt = catalog.find(
+    (item) => item.leaveType.toLowerCase() === normalizedType.toLowerCase()
+  );
+  const alloc = allocResult[0]?.[0] || null;
+  const rule = lt
+    ? findEligibilityRuleForType(rules, lt)
+    : findEligibilityRuleForType(rules, normalizedType);
+  const usagePolicy = findUsagePolicyForType(usagePolicies, lt || normalizedType);
+
+  let effectiveEligible = true;
+  if (alloc && alloc.is_overridden) {
+    effectiveEligible = Boolean(alloc.is_eligible);
+  } else if (rule && applicant) {
+    effectiveEligible =
+      isApplicantEligibleForLeaveType(rule, applicant) &&
+      (alloc ? Boolean(alloc.is_eligible) : true);
+  } else if (alloc) {
+    effectiveEligible = Boolean(alloc.is_eligible);
+  }
+
+  if (!effectiveEligible) {
+    return {
+      hasBalance: false,
+      isEligible: false,
+      availableDays: 0,
+      balanceRecord: alloc,
+      message: `You are not eligible to apply for ${normalizedType}.`,
+    };
+  }
+
+  const leaveUnit = alloc?.leave_unit || lt?.leaveUnit || "days";
+  const deductionAmount = computeUnitDeduction({ leaveUnit, days, session });
+  const unitLabel = formatUnitLabel(leaveUnit);
+
+  const isUnlimited = alloc
+    ? Number(alloc.allocated_quota ?? 0) < 0
+    : lt
+      ? Number(lt.balance) < 0
+      : true;
+
+  if (isUnlimited) {
+    return {
+      hasBalance: true,
+      isEligible: true,
+      isUnlimited: true,
+      availableDays: null,
+      deductionAmount,
+      paidUnits: deductionAmount,
+      lwpUnits: 0,
+      paidDays: Number(days) || 0,
+      lwpDays: 0,
+      hasLwpOverflow: false,
+      monthlyBreakdown: Object.fromEntries(
+        buildRequestMonthBuckets({
+          startDate,
+          endDate,
+          breakdown,
+          totalUnits: deductionAmount,
+          leaveUnit,
+        })
+      ),
+      leaveUnit,
+      usagePolicy,
+      balanceRecord: alloc,
+      message: "Unlimited balance.",
+    };
+  }
+
+  const { usedByMonth, pendingPaidInYear } = await loadActiveUsageByMonth({
+    userId,
+    leaveType: lt?.leaveType || normalizedType,
+    leaveUnit,
+    year: currentYear,
+  });
+
+  const reqByMonth = buildRequestMonthBuckets({
+    startDate,
+    endDate,
+    breakdown,
+    totalUnits: deductionAmount,
+    leaveUnit,
+  });
+
+  const quotaResetMode = usagePolicy.quotaResetMode || "annual_pool";
+  const baseClosing = alloc
+    ? Number(alloc.closing_balance ?? 0)
+    : lt
+      ? Number(lt.balance ?? 0)
+      : 0;
+
+  let annualPoolRemaining =
+    quotaResetMode === "monthly_allowance"
+      ? Infinity
+      : Math.max(0, roundAmount(baseClosing - pendingPaidInYear));
+
+  const monthlyBreakdown = {};
+  let paidUnits = 0;
+  let exceededMonthlyLimit = false;
+  let firstLimitMonth = null;
+  let firstLimitCap = null;
+  let firstLimitAlreadyUsed = 0;
+
+  for (const [ym, reqUnits] of [...reqByMonth.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+    const monthNum = Number(ym.slice(5, 7)) || 1;
+    let monthCap = resolveMonthlyCapForMonth(lt, usagePolicy, monthNum);
+    if (quotaResetMode === "monthly_allowance" && monthCap === null) {
+      monthCap = Number(alloc?.allocated_quota ?? lt?.balance ?? 0);
+    }
+
+    const alreadyUsed = usedByMonth.get(ym) || 0;
+    const monthRemaining =
+      monthCap === null ? Infinity : Math.max(0, roundAmount(monthCap - alreadyUsed));
+
+    if (reqUnits > monthRemaining && firstLimitMonth === null) {
+      exceededMonthlyLimit = true;
+      firstLimitMonth = ym;
+      firstLimitCap = monthCap;
+      firstLimitAlreadyUsed = alreadyUsed;
+    }
+
+    const allowedForMonth = roundAmount(
+      Math.max(0, Math.min(reqUnits, monthRemaining, annualPoolRemaining))
+    );
+
+    if (allowedForMonth > 0) {
+      monthlyBreakdown[ym] = allowedForMonth;
+      paidUnits = roundAmount(paidUnits + allowedForMonth);
+      if (annualPoolRemaining !== Infinity) {
+        annualPoolRemaining = Math.max(0, roundAmount(annualPoolRemaining - allowedForMonth));
+      }
+    }
+  }
+
+  const lwpUnits = Math.max(0, roundAmount(deductionAmount - paidUnits));
+  const numericDays = Number(days) || 0;
+  const paidDays =
+    deductionAmount > 0 ? roundAmount((numericDays * paidUnits) / deductionAmount) : 0;
+  const lwpDays = roundAmount(Math.max(0, numericDays - paidDays));
+
+  const convertToLwp = usagePolicy.overflowPolicy === "convert_to_lwp";
+
+  // Display available figure
+  let displayAvailable = baseClosing;
+  if (quotaResetMode === "monthly_allowance") {
+    const firstYm = [...reqByMonth.keys()][0] || String(startDate || new Date().toISOString().slice(0, 10)).slice(0, 7);
+    const firstM = Number(firstYm.slice(5, 7)) || 1;
+    const cap = resolveMonthlyCapForMonth(lt, usagePolicy, firstM) ?? Number(alloc?.allocated_quota ?? lt?.balance ?? 0);
+    displayAvailable = Math.max(0, roundAmount(cap - (usedByMonth.get(firstYm) || 0)));
+  }
+
+  if (lwpUnits <= 0) {
+    const policyHint =
+      usagePolicy.usageCapMode !== "full_balance" && firstLimitCap === null
+        ? ` (Monthly limit active)`
+        : !alloc && lt && quotaResetMode !== "monthly_allowance"
+          ? " (Default policy quota; not individually initialized yet)"
+          : "";
+    const availableLabel =
+      quotaResetMode === "monthly_allowance"
+        ? `Available this month: ${displayAvailable} ${unitLabel}`
+        : `Available balance: ${displayAvailable} ${unitLabel}`;
+
+    return {
+      hasBalance: true,
+      isEligible: true,
+      availableDays: displayAvailable,
+      deductionAmount,
+      paidUnits,
+      lwpUnits: 0,
+      paidDays,
+      lwpDays: 0,
+      hasLwpOverflow: false,
+      monthlyBreakdown,
+      leaveUnit,
+      usagePolicy,
+      balanceRecord: alloc,
+      message: `${availableLabel} (This request uses ${deductionAmount} ${unitLabel})${policyHint}.`,
+    };
+  }
+
+  // Exceeded either monthly limit or annual remaining balance
+  const limitContext = exceededMonthlyLimit
+    ? `Monthly limit for ${getMonthLabelFromYm(firstLimitMonth)} is ${firstLimitCap} ${unitLabel} (${firstLimitAlreadyUsed} ${unitLabel} already used/pending)`
+    : quotaResetMode === "monthly_allowance"
+      ? `Monthly allowance available is ${displayAvailable} ${unitLabel}`
+      : `Available balance is ${Math.max(0, roundAmount(baseClosing - pendingPaidInYear))} ${unitLabel}`;
+
+  if (convertToLwp) {
+    return {
+      hasBalance: true,
+      isEligible: true,
+      availableDays: displayAvailable,
+      deductionAmount,
+      paidUnits,
+      lwpUnits,
+      paidDays,
+      lwpDays,
+      hasLwpOverflow: true,
+      exceededMonthlyLimit,
+      monthlyBreakdown,
+      leaveUnit,
+      usagePolicy,
+      balanceRecord: alloc,
+      message: `${limitContext}. ${paidUnits} ${unitLabel} covered by ${lt?.leaveType || normalizedType}; extra ${lwpUnits} ${unitLabel} will go to Leave Without Pay (LWP).`,
+    };
+  }
+
+  return {
+    hasBalance: false,
+    isEligible: true,
+    availableDays: displayAvailable,
+    deductionAmount,
+    paidUnits,
+    lwpUnits,
+    paidDays,
+    lwpDays,
+    hasLwpOverflow: false,
+    exceededMonthlyLimit,
+    monthlyBreakdown,
+    leaveUnit,
+    usagePolicy,
+    balanceRecord: alloc,
+    message: `Request exceeds allowed limit: ${limitContext}. Requested ${deductionAmount} ${unitLabel}, max covered is ${paidUnits} ${unitLabel}.`,
+  };
+}
+
+/**
+ * Deducts approved paid leave units from user_leave_balances within a transaction.
+ */
+export async function deductLeaveBalance(
+  executor,
+  {
+    userId,
+    leaveType,
+    days,
+    session = "full_day",
+    deductionUnits = null,
+    year = null,
+    actorUserId = null,
+  }
+) {
+  const currentYear = Number(year) || new Date().getFullYear();
+  const normalizedType = String(leaveType || "").trim();
+
+  const [rows] = await executor.execute(
     `
-      SELECT
-        id,
-        table_id,
-        data,
-        status,
-        created_at,
-        updated_at
-      FROM table_records
-      WHERE table_id = ?
-        AND status = 'active'
-        AND JSON_UNQUOTE(JSON_EXTRACT(data, '$.user')) = ?
-        AND (
-          JSON_UNQUOTE(JSON_EXTRACT(data, '$.leave_type')) = ?
-          OR JSON_UNQUOTE(JSON_EXTRACT(data, '$.leave_type')) LIKE ?
-        )
+      SELECT *
+      FROM user_leave_balances
+      WHERE user_id = ?
+        AND LOWER(leave_type) = LOWER(?)
+        AND year = ?
       LIMIT 1
     `,
-    [targetTableId, String(userId), String(leaveType), `%${leaveType}%`]
+    [userId, normalizedType, currentYear]
   );
 
-  if (rows.length === 0) return null;
+  if (rows.length > 0) {
+    const row = rows[0];
+    const deductionAmount =
+      deductionUnits !== null && deductionUnits !== undefined
+        ? roundAmount(Number(deductionUnits))
+        : computeUnitDeduction({
+            leaveUnit: row.leave_unit || "days",
+            days,
+            session,
+          });
+    if (deductionAmount <= 0) {
+      return {
+        availed: Number(row.availed ?? 0),
+        closingBalance: Number(row.closing_balance ?? 0),
+        leaveUnit: row.leave_unit,
+      };
+    }
+    const nextAvailed = roundAmount(Number(row.availed ?? 0) + deductionAmount);
+    const nextClosing = computeClosingBalance({
+      allocatedQuota: Number(row.allocated_quota ?? 0),
+      carryForward: Number(row.carry_forward ?? 0),
+      availed: nextAvailed,
+      manualAdjustment: Number(row.manual_adjustment ?? 0),
+    });
 
-  return {
-    id: Number(rows[0].id),
-    tableId: Number(rows[0].table_id),
-    values: parseJsonColumn(rows[0].data, {}),
-    status: rows[0].status,
-  };
-}
+    await executor.execute(
+      `
+        UPDATE user_leave_balances
+        SET availed = ?, closing_balance = ?, updated_by = ?
+        WHERE id = ?
+      `,
+      [nextAvailed, nextClosing, actorUserId, row.id]
+    );
 
-/**
- * Checks if user has enough balance for the requested duration.
- */
-export async function checkLeaveBalance({ userId, leaveType, days, session }) {
-  const tableId = await getLeaveBalanceTableId();
-  if (!tableId) {
-    // If leave balance table is not yet configured, allow request with neutral status
-    return { hasBalance: true, availableDays: null, balanceRecord: null };
+    return { availed: nextAvailed, closingBalance: nextClosing, leaveUnit: row.leave_unit };
   }
 
-  const currentYear = new Date().getFullYear();
-  const record = await findUserBalanceRecord({ userId, leaveType, year: currentYear, tableId });
+  const catalog = await getLeaveTypesCatalog();
+  const lt = catalog.find(
+    (item) => item.leaveType.toLowerCase() === normalizedType.toLowerCase()
+  );
 
-  if (!record) {
+  if (!lt) return null;
+
+  const deductionAmount =
+    deductionUnits !== null && deductionUnits !== undefined
+      ? roundAmount(Number(deductionUnits))
+      : computeUnitDeduction({
+          leaveUnit: lt.leaveUnit || "days",
+          days,
+          session,
+        });
+
+  if (deductionAmount <= 0) {
     return {
-      hasBalance: true, // If no individual record found yet, proceed without blocking
-      availableDays: null,
-      balanceRecord: null,
-      message: "No initial balance record found; request will proceed subject to approval.",
+      availed: 0,
+      closingBalance: Number(lt.balance ?? 0),
+      leaveUnit: lt.leaveUnit,
     };
   }
 
-  const isShortLeave = session === "short_leave" || String(leaveType).toLowerCase().includes("short");
-  if (isShortLeave) {
-    const slotsRemaining = Number(record.values.short_leave_slots_remaining ?? record.values.slots_remaining ?? 24);
-    const hasBalance = slotsRemaining > 0;
-    return {
-      hasBalance,
-      availableDays: slotsRemaining,
-      isShortLeave: true,
-      balanceRecord: record,
-      message: hasBalance
-        ? `${slotsRemaining} short leave slot(s) remaining.`
-        : "Short leave quota of 24 slots has been exhausted for this year.",
-    };
-  }
-
-  const availableDays = Number(
-    record.values.closing_balance ??
-    record.values.balance ??
-    record.values.remaining_leaves ??
-    0
-  );
-
-  const hasBalance = availableDays >= days;
-
-  return {
-    hasBalance,
-    availableDays,
-    balanceRecord: record,
-    message: hasBalance
-      ? `Available balance: ${availableDays} days.`
-      : `Insufficient balance: requested ${days} days, available balance is ${availableDays} days.`,
-  };
-}
-
-/**
- * Deducts approved leave days from the user's balance ledger within a transaction.
- */
-export async function deductLeaveBalance(executor, { userId, leaveType, days, session, actorUserId }) {
-  const tableId = await getLeaveBalanceTableId();
-  if (!tableId) return null;
-
-  const currentYear = new Date().getFullYear();
-  const record = await findUserBalanceRecord({ userId, leaveType, year: currentYear, tableId });
-  if (!record) return null;
-
-  const currentValues = { ...record.values };
-  const isShortLeave = session === "short_leave" || String(leaveType).toLowerCase().includes("short");
-
-  if (isShortLeave) {
-    const currentTaken = Number(currentValues.short_leaves_taken || 0);
-    const slotsRemaining = Number(currentValues.short_leave_slots_remaining ?? 24);
-    currentValues.short_leaves_taken = currentTaken + 1;
-    currentValues.short_leave_slots_remaining = Math.max(0, slotsRemaining - 1);
-  } else {
-    const availed = Number(currentValues.availed || 0) + Number(days);
-    const opening = Number(currentValues.opening_balance || 0);
-    const accrued = Number(currentValues.accrued || 0);
-    const closing = opening + accrued - availed;
-
-    currentValues.availed = availed;
-    currentValues.closing_balance = closing;
-  }
+  const closing = computeClosingBalance({
+    allocatedQuota: lt.balance,
+    carryForward: 0,
+    availed: deductionAmount,
+    manualAdjustment: 0,
+  });
 
   await executor.execute(
     `
-      UPDATE table_records
-      SET data = ?, updated_by = ?
-      WHERE id = ?
+      INSERT INTO user_leave_balances (
+        user_id, leave_type_record_id, leave_type, year, leave_unit,
+        allocated_quota, carry_forward, availed,
+        manual_adjustment, closing_balance, is_eligible, is_overridden,
+        source_mode, created_by, updated_by
+      )
+      VALUES (?, ?, ?, ?, ?, ?, 0, ?, 0, ?, 1, 0, 'full', ?, ?)
     `,
-    [stringifyJsonColumn(currentValues), actorUserId ?? null, record.id]
+    [
+      userId,
+      lt.recordId,
+      lt.leaveType,
+      currentYear,
+      lt.leaveUnit,
+      lt.balance,
+      deductionAmount,
+      closing,
+      actorUserId,
+      actorUserId,
+    ]
   );
 
-  return currentValues;
+  return { availed: deductionAmount, closingBalance: closing, leaveUnit: lt.leaveUnit };
 }
-

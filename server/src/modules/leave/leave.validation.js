@@ -135,4 +135,74 @@ export const leaveSettingsSchema = z.object({
     .optional(),
 });
 
+export const initializeBalancesSchema = z.object({
+  year: z.coerce.number().int().min(2020).max(2100).optional(),
+  mode: z.enum(["full", "prorate"]).optional().default("full"),
+  effectiveMonth: z.union([z.string(), z.number()]).optional().default("January"),
+  userIds: z.array(z.coerce.number().int().positive()).nullable().optional(),
+  leaveTypesFilter: z.array(z.string().min(1)).nullable().optional(),
+  overwriteExisting: z.boolean().optional().default(false),
+  syncIneligible: z.boolean().optional().default(true),
+});
+
+export const adjustBalanceSchema = z.object({
+  userId: z.coerce.number().int().positive(),
+  leaveType: z.string().trim().min(1).max(160),
+  year: z.coerce.number().int().min(2020).max(2100).optional(),
+  allocatedQuota: z.coerce.number().optional(),
+  carryForward: z.coerce.number().min(0).optional(),
+  manualAdjustment: z.coerce.number().optional(),
+  targetRemainingBalance: z.coerce.number().nullable().optional(),
+  isEligible: z.boolean().optional().default(true),
+  notes: z.string().max(500).optional().default(""),
+});
+
+export const bulkAdjustBalancesSchema = z.object({
+  year: z.coerce.number().int().min(2020).max(2100).optional(),
+  entries: z.array(
+    z.object({
+      userId: z.coerce.number().int().positive(),
+      leaveType: z.string().trim().min(1).max(160),
+      allocatedQuota: z.coerce.number().optional(),
+      carryForward: z.coerce.number().min(0).optional(),
+      manualAdjustment: z.coerce.number().optional(),
+      targetRemainingBalance: z.coerce.number().nullable().optional(),
+      isEligible: z.boolean().optional(),
+      notes: z.string().max(500).optional(),
+    })
+  ),
+});
+
+export const saveEligibilityRulesSchema = z.object({
+  rules: z.array(
+    z.object({
+      leaveType: z.string().trim().min(1).max(160),
+      leaveTypeRecordId: z.coerce.number().int().positive().nullable().optional(),
+      eligibilityMode: z.enum(["all", "conditions"]).default("all"),
+      combinator: z.enum(["AND", "OR"]).default("AND"),
+      conditions: z.array(z.any()).default([]),
+    })
+  ),
+});
+
+export const previewEligibilitySchema = z.object({
+  eligibilityMode: z.enum(["all", "conditions"]).default("all"),
+  combinator: z.enum(["AND", "OR"]).default("AND"),
+  conditions: z.array(z.any()).default([]),
+});
+
+export const saveUsagePoliciesSchema = z.object({
+  policies: z.array(
+    z.object({
+      leaveType: z.string().trim().min(1).max(160),
+      leaveTypeRecordId: z.coerce.number().int().positive().nullable().optional(),
+      usageCapMode: z
+        .enum(["full_balance", "monthly_limit"])
+        .default("full_balance"),
+      quotaResetMode: z.enum(["annual_pool", "monthly_allowance"]).default("annual_pool"),
+      overflowPolicy: z.enum(["block", "convert_to_lwp"]).default("block"),
+    })
+  ),
+});
+
 

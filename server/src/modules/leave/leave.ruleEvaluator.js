@@ -23,8 +23,13 @@ export function evaluateCondition(condition, { requestData = {}, applicant = {} 
 
   let actual;
   if (source === "user") {
-    // Check applicant user attributes or user custom profile values
-    actual = applicant.values?.[field] ?? applicant[field];
+    // Check user custom profile values first, then standard user columns/aliases
+    const USER_ALIASES = {
+      first_name: applicant.firstName,
+      last_name: applicant.lastName,
+      full_name: applicant.fullName,
+    };
+    actual = applicant.values?.[field] ?? applicant[field] ?? USER_ALIASES[field];
     // Support staff_category and staff_type aliases interchangeably
     if (actual === undefined && (field === "staff_category" || field === "staff_type")) {
       actual = applicant.values?.staff_type ?? applicant.values?.staff_category;
@@ -34,13 +39,24 @@ export function evaluateCondition(condition, { requestData = {}, applicant = {} 
     actual = requestData[field];
   }
 
-  // Normalize comparisons
-  if (actual === undefined || actual === null) {
+  // Normalize empty checks cleanly
+  const isEmpty =
+    actual === undefined ||
+    actual === null ||
+    (typeof actual === "string" && actual.trim() === "") ||
+    (Array.isArray(actual) && actual.length === 0);
+
+  if (isEmpty) {
     if (operator === "empty" || operator === "is_null") return true;
     if (operator === "not_empty" || operator === "not_null") return false;
-    if (expected === null || expected === undefined) return operator === "eq";
+    if (expected === null || expected === undefined || expected === "") {
+      return operator === "eq" || operator === "equals";
+    }
     return false;
   }
+
+  if (operator === "empty" || operator === "is_null") return false;
+  if (operator === "not_empty" || operator === "not_null") return true;
 
   const numActual = Number(actual);
   const numExpected = Number(expected);

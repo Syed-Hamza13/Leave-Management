@@ -16,6 +16,16 @@ import {
   saveHolidaysHandler,
   getLeaveSettingsHandler,
   saveLeaveSettingsHandler,
+  getMyBalancesHandler,
+  getAllocationOverviewHandler,
+  initializeBalancesHandler,
+  adjustBalanceHandler,
+  bulkAdjustBalancesHandler,
+  getEligibilityRulesHandler,
+  saveEligibilityRulesHandler,
+  previewEligibilityHandler,
+  getUsagePoliciesHandler,
+  saveUsagePoliciesHandler,
 } from "./leave.controller.js";
 
 const MANAGE = [
@@ -50,6 +60,18 @@ export function createLeaveRoutes() {
   router.get("/settings", getLeaveSettingsHandler);
   router.post("/settings", requirePermission(MANAGE), saveLeaveSettingsHandler);
   router.put("/settings", requirePermission(MANAGE), saveLeaveSettingsHandler);
+
+  // User Leave Allocations, Eligibility Rules, & Mid-Year Balance Initialization
+  router.get("/my-balances", getMyBalancesHandler);
+  router.get("/allocations", requirePermission(MANAGE), getAllocationOverviewHandler);
+  router.post("/allocations/initialize", requirePermission(MANAGE), initializeBalancesHandler);
+  router.post("/allocations/adjust", requirePermission(MANAGE), adjustBalanceHandler);
+  router.post("/allocations/bulk-adjust", requirePermission(MANAGE), bulkAdjustBalancesHandler);
+  router.get("/eligibility", requirePermission(MANAGE), getEligibilityRulesHandler);
+  router.post("/eligibility", requirePermission(MANAGE), saveEligibilityRulesHandler);
+  router.post("/eligibility/preview", requirePermission(MANAGE), previewEligibilityHandler);
+  router.get("/usage-policies", requirePermission(MANAGE), getUsagePoliciesHandler);
+  router.post("/usage-policies", requirePermission(MANAGE), saveUsagePoliciesHandler);
 
   return router;
 }

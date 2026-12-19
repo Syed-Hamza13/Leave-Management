@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useMemo, useState } from "react";
 import Button from "../../components/ui/Button.jsx";
 import Checkbox from "../../components/ui/Checkbox.jsx";
 import DateInput from "../../components/ui/DateInput.jsx";
@@ -7,18 +7,16 @@ import Select from "../../components/ui/Select.jsx";
 import Spinner from "../../components/ui/Spinner.jsx";
 import Textarea from "../../components/ui/Textarea.jsx";
 import { useToast } from "../../components/ui/ToastContext.js";
+import useAsyncData from "../../hooks/useAsyncData.js";
 import useMutation from "../../hooks/useMutation.js";
 import { errorMessage } from "../../services/errors.js";
 import { leave as leaveApi } from "../../services/resources.js";
 
-const LEAVE_TYPES = [
-  { value: "Privilege Leave", label: "Privilege Leave (PL)" },
-  { value: "Short Leave", label: "Short Leave (2 Hours)" },
-  { value: "Optional Leave", label: "Optional Leave" },
-  { value: "Maternity Leave", label: "Maternity Leave" },
-  { value: "Paternity Leave", label: "Paternity Leave" },
-  { value: "Leave Without Pay", label: "Leave Without Pay (LWP)" },
-];
+function formatBalNum(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return "0";
+  return Number.isInteger(n) ? String(n) : String(Number(n.toFixed(2)));
+}
 
 export default function ApplyLeaveDialog({ open, onClose, onSaved }) {
   const toast = useToast();
@@ -26,16 +24,75 @@ export default function ApplyLeaveDialog({ open, onClose, onSaved }) {
   const todayStr = new Date().toISOString().split("T")[0];
   const [startDate, setStartDate] = useState(todayStr);
   const [endDate, setEndDate] = useState(todayStr);
-  const [leaveType, setLeaveType] = useState("Privilege Leave");
+  const [selectedLeaveType, setSelectedLeaveType] = useState("");
   const [isEmergency, setIsEmergency] = useState(false);
   const [reason, setReason] = useState("");
 
-  const isSingleDay = leaveType === "Short Leave";
-  const effectiveSession = isSingleDay ? "short_leave" : "full_day";
+  const selectedYear = useMemo(() => {
+    const y = Number(String(startDate || "").slice(0, 4));
+    return Number.isFinite(y) && y > 2000 ? y : new Date().getFullYear();
+  }, [startDate]);
 
-  const [preview, setPreview] = useState(null);
-  const [previewLoading, setPreviewLoading] = useState(false);
-  const [previewError, setPreviewError] = useState(null);
+  const selectedMonth = useMemo(() => {
+    const m = Number(String(startDate || "").slice(5, 7));
+    return Number.isFinite(m) && m >= 1 && m <= 12 ? m : new Date().getMonth() + 1;
+  }, [startDate]);
+
+  const {
+    data: balancesRes,
+    error: balancesError,
+    loading: balancesLoadingRaw,
+  } = useAsyncData(
+    open
+      ? `apply-leave-balances-${selectedYear}-${selectedMonth}`
+      : "apply-leave-balances-closed",
+    () =>
+      open
+        ? leaveApi.myBalances({ year: selectedYear, month: selectedMonth })
+        : Promise.resolve({ data: [] })
+  );
+  const balancesLoading = open && balancesLoadingRaw;
+
+  const myBalances = useMemo(
+    () => (Array.isArray(balancesRes?.data) ? balancesRes.data : []),
+    [balancesRes]
+  );
+
+  const eligibleTypes = useMemo(
+    () => myBalances.filter((item) => item.isEligible !== false),
+    [myBalances]
+  );
+
+  const leaveType = useMemo(() => {
+    if (eligibleTypes.length === 0) return "";
+    return eligibleTypes.some((item) => item.leaveType === selectedLeaveType)
+      ? selectedLeaveType
+      : eligibleTypes[0].leaveType;
+  }, [eligibleTypes, selectedLeaveType]);
+
+  const leaveTypeOptions = useMemo(
+    () =>
+      eligibleTypes.map((item) => ({
+        value: item.leaveType,
+        label: item.isUnlimited
+          ? `${item.leaveType} (Unlimited)`
+          : `${item.leaveType} (${formatBalNum(item.closingBalance)} ${item.leaveUnit || "Days"} left)`,
+      })),
+    [eligibleTypes]
+  );
+
+  const selectedBalanceMeta = useMemo(
+    () => eligibleTypes.find((item) => item.leaveType === leaveType) || null,
+    [eligibleTypes, leaveType]
+  );
+
+  const isSingleDay =
+    String(leaveType || "")
+      .toLowerCase()
+      .includes("short") ||
+    String(selectedBalanceMeta?.leaveUnit || "").toLowerCase() === "hours";
+  const effectiveSession = isSingleDay ? "short_leave" : "full_day";
+  const actualEndDate = isSingleDay ? startDate : endDate || startDate;
 
   const { run: submitLeave, pending: submitting } = useMutation();
 
@@ -46,56 +103,29 @@ export default function ApplyLeaveDialog({ open, onClose, onSaved }) {
     }
   }
 
-  // If short leave selected, lock endDate to startDate
-  useEffect(() => {
-    if (isSingleDay) {
-      setEndDate(startDate);
-    }
-  }, [isSingleDay, startDate]);
+  const canPreview = Boolean(open && startDate && leaveType && actualEndDate >= startDate);
+  const previewKey = canPreview
+    ? `apply-leave-preview:${startDate}:${actualEndDate}:${effectiveSession}:${leaveType}:${isEmergency}`
+    : "apply-leave-preview:idle";
 
-  // Recalculate live preview
-  useEffect(() => {
-    if (!startDate) return;
-
-    const actualEnd = isSingleDay ? startDate : (endDate || startDate);
-
-    // Prevent preview calls when endDate is earlier than startDate
-    if (actualEnd < startDate) {
-      setPreview(null);
-      setPreviewLoading(false);
-      setPreviewError(null);
-      return;
-    }
-
-    let active = true;
-    setPreviewLoading(true);
-    setPreviewError(null);
-
-    leaveApi
-      .preview({
-        startDate,
-        endDate: actualEnd,
-        session: effectiveSession,
-        leaveType,
-        isEmergency,
-      })
-      .then((res) => {
-        if (active) {
-          setPreview(res.data);
-          setPreviewLoading(false);
-        }
-      })
-      .catch((err) => {
-        if (active) {
-          setPreviewError(err);
-          setPreviewLoading(false);
-        }
-      });
-
-    return () => {
-      active = false;
-    };
-  }, [startDate, endDate, leaveType, isEmergency, isSingleDay, effectiveSession]);
+  const {
+    data: previewRes,
+    error: previewErrorRaw,
+    loading: previewLoadingRaw,
+  } = useAsyncData(previewKey, () =>
+    canPreview
+      ? leaveApi.preview({
+          startDate,
+          endDate: actualEndDate,
+          session: effectiveSession,
+          leaveType,
+          isEmergency,
+        })
+      : Promise.resolve(null)
+  );
+  const preview = canPreview ? (previewRes?.data ?? null) : null;
+  const previewLoading = canPreview && previewLoadingRaw;
+  const previewError = canPreview ? previewErrorRaw : null;
 
   async function handleSubmit(e) {
     e.preventDefault();
@@ -141,9 +171,62 @@ export default function ApplyLeaveDialog({ open, onClose, onSaved }) {
             label="Leave Type"
             required
             value={leaveType}
-            options={LEAVE_TYPES}
-            onChange={(e) => setLeaveType(e.target.value)}
+            options={leaveTypeOptions}
+            disabled={balancesLoading || eligibleTypes.length === 0}
+            onChange={(e) => setSelectedLeaveType(e.target.value)}
           />
+          {balancesLoading ? (
+            <div className="mt-1.5 flex items-center gap-2 text-xs text-slate-500">
+              <Spinner size="sm" />
+              <span>Loading eligible leave types & balances...</span>
+            </div>
+          ) : balancesError ? (
+            <p className="mt-1.5 text-xs text-rose-600">
+              {errorMessage(balancesError, "Could not load your leave balances.")}
+            </p>
+          ) : eligibleTypes.length === 0 ? (
+            <p className="mt-1.5 text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded px-2.5 py-1.5">
+              No eligible leave types are available for your profile in {selectedYear}. Please
+              contact HR / Admin.
+            </p>
+          ) : selectedBalanceMeta ? (
+            <div className="mt-1.5 flex flex-wrap items-center gap-3 text-xs text-slate-600">
+              <span>
+                Allocated:{" "}
+                <strong className="text-slate-800">
+                  {selectedBalanceMeta.isUnlimited
+                    ? "Unlimited"
+                    : `${formatBalNum(selectedBalanceMeta.allocatedQuota)} ${selectedBalanceMeta.leaveUnit || "Days"}`}
+                </strong>
+              </span>
+              {!selectedBalanceMeta.isUnlimited && (
+                <>
+                  <span>
+                    Availed:{" "}
+                    <strong className="text-slate-800">
+                      {formatBalNum(selectedBalanceMeta.availed)}
+                    </strong>
+                  </span>
+                  <span>
+                    Available:{" "}
+                    <strong
+                      className={
+                        Number(selectedBalanceMeta.closingBalance) > 0
+                          ? "text-emerald-700"
+                          : "text-rose-700"
+                      }
+                    >
+                      {formatBalNum(selectedBalanceMeta.closingBalance)}{" "}
+                      {selectedBalanceMeta.leaveUnit || "Days"}
+                    </strong>
+                  </span>
+                </>
+              )}
+              {!selectedBalanceMeta.isInitialized && (
+                <span className="text-amber-700">(Using catalog default)</span>
+              )}
+            </div>
+          ) : null}
         </div>
 
         <div className={isSingleDay ? "" : "grid grid-cols-1 md:grid-cols-2 gap-4"}>
@@ -253,8 +336,34 @@ export default function ApplyLeaveDialog({ open, onClose, onSaved }) {
                 </div>
               </div>
 
+              {preview.balance?.hasLwpOverflow && (
+                <div className="rounded-md border border-amber-300 bg-amber-50 p-2.5 space-y-1.5">
+                  <div className="text-xs font-semibold text-amber-900">
+                    Automatic Split: Paid + Leave Without Pay (LWP)
+                  </div>
+                  <div className="flex flex-wrap gap-3 text-xs">
+                    <span className="inline-flex items-center rounded bg-emerald-100 px-2 py-0.5 font-semibold text-emerald-800">
+                      Paid ({leaveType}): {formatBalNum(preview.balance.paidUnits)}{" "}
+                      {preview.balance.leaveUnit || "days"}
+                    </span>
+                    <span className="inline-flex items-center rounded bg-amber-200 px-2 py-0.5 font-semibold text-amber-900">
+                      LWP: {formatBalNum(preview.balance.lwpUnits)}{" "}
+                      {preview.balance.leaveUnit || "days"}
+                    </span>
+                  </div>
+                </div>
+              )}
+
               {preview.balance?.message && (
-                <div className="text-slate-600 pt-1">
+                <div
+                  className={`pt-1 ${
+                    preview.balance.hasBalance === false
+                      ? "text-rose-700 font-medium"
+                      : preview.balance.hasLwpOverflow
+                        ? "text-amber-900"
+                        : "text-slate-600"
+                  }`}
+                >
                   <span className="font-medium">Balance Status: </span>
                   {preview.balance.message}
                 </div>
@@ -267,7 +376,17 @@ export default function ApplyLeaveDialog({ open, onClose, onSaved }) {
           <Button type="button" variant="outline" onClick={onClose} disabled={submitting}>
             Cancel
           </Button>
-          <Button type="submit" variant="primary" loading={submitting}>
+          <Button
+            type="submit"
+            variant="primary"
+            loading={submitting}
+            disabled={
+              balancesLoading ||
+              eligibleTypes.length === 0 ||
+              !leaveType ||
+              preview?.balance?.hasBalance === false
+            }
+          >
             Submit Leave Application
           </Button>
         </div>

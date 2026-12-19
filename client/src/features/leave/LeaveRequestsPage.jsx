@@ -151,6 +151,12 @@ export default function LeaveRequestsPage() {
     reload: reloadMy,
   } = useAsyncData("leave-my-requests", () => leaveApi.myRequests());
 
+  // Load My Leave Balances (eligible types for current year)
+  const { data: myBalancesData, reload: reloadMyBalances } = useAsyncData(
+    "leave-my-balances",
+    () => leaveApi.myBalances()
+  );
+
   // Load Pending Approvals
   const {
     data: pendingData,
@@ -160,6 +166,7 @@ export default function LeaveRequestsPage() {
 
   const myRequests = myData?.data?.items ?? [];
   const pendingApprovals = pendingData?.data?.items ?? [];
+  const myBalances = (myBalancesData?.data ?? []).filter((b) => b.isEligible !== false);
 
   async function handleReviewSubmit(e) {
     e.preventDefault();
@@ -189,6 +196,7 @@ export default function LeaveRequestsPage() {
     setRemarks("");
     reloadPending();
     reloadMy();
+    reloadMyBalances();
     window.dispatchEvent(new CustomEvent("notifications:refresh"));
   }
 
@@ -204,6 +212,7 @@ export default function LeaveRequestsPage() {
     toast.success("Leave request cancelled successfully.");
     setCancelTarget(null);
     reloadMy();
+    reloadMyBalances();
   }
 
   function getStatusTone(status) {
@@ -260,6 +269,11 @@ export default function LeaveRequestsPage() {
         return (
           <div className="text-sm">
             <span className="font-semibold text-slate-800">{val.days} Days</span>
+            {val.lwp_converted && Number(val.lwp_units) > 0 ? (
+              <span className="mt-0.5 block text-[11px] font-medium text-amber-700">
+                {val.paid_units} Paid + {val.lwp_units} LWP ({val.leave_unit || "days"})
+              </span>
+            ) : null}
             {val.sandwiched_days > 0 ? (
               <span className="block text-[11px] text-amber-600">
                 (Includes {val.sandwiched_days} sandwiched day)
@@ -357,6 +371,11 @@ export default function LeaveRequestsPage() {
               {val.end_date && val.end_date !== val.start_date ? ` to ${val.end_date}` : ""}
             </p>
             <p className="text-xs text-indigo-600 font-semibold">{val.days} Days</p>
+            {val.lwp_converted && Number(val.lwp_units) > 0 ? (
+              <p className="text-[11px] font-medium text-amber-700">
+                {val.paid_units} Paid + {val.lwp_units} LWP ({val.leave_unit || "days"})
+              </p>
+            ) : null}
           </div>
         );
       },
@@ -449,21 +468,72 @@ export default function LeaveRequestsPage() {
       {busy ? (
         <LoadingState label="Loading leave requests..." />
       ) : activeTab === "my" ? (
-        myRequests.length === 0 ? (
-          <EmptyState
-            title="No Leave Applications"
-            description="You haven't submitted any leave applications yet."
-            action={
-              <Button variant="primary" onClick={() => setApplyDialogOpen(true)}>
-                Apply for Leave
-              </Button>
-            }
-          />
-        ) : (
-          <div className="bg-white rounded-lg border border-slate-200 shadow-sm overflow-hidden">
-            <DataTable columns={myColumns} rows={myRequests} rowKey="id" />
-          </div>
-        )
+        <div className="space-y-5">
+          {myBalances.length > 0 && (
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+              {myBalances.map((bal) => {
+                const isUnlimited = bal.isUnlimited || Number(bal.allocatedQuota) === -1;
+                const rem = Number(bal.closingBalance) || 0;
+                const alloc = Number(bal.allocatedQuota) || 0;
+                return (
+                  <div
+                    key={bal.leaveType}
+                    className="bg-white rounded-lg border border-slate-200 px-4 py-3 shadow-sm"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span
+                        className="text-xs font-semibold text-slate-600 truncate"
+                        title={bal.leaveType}
+                      >
+                        {bal.leaveType}
+                      </span>
+                      {bal.leaveUnit && (
+                        <span className="text-[10px] uppercase tracking-wider text-slate-400">
+                          {bal.leaveUnit}
+                          {bal.isMonthlyAllowance ? " / mo" : ""}
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-1 flex items-baseline gap-1.5">
+                      <span
+                        className={`text-xl font-bold ${
+                          isUnlimited
+                            ? "text-indigo-600"
+                            : rem > 0
+                              ? "text-emerald-700"
+                              : "text-rose-600"
+                        }`}
+                      >
+                        {isUnlimited ? "∞" : Number.isInteger(rem) ? rem : Number(rem.toFixed(2))}
+                      </span>
+                      {!isUnlimited && (
+                        <span className="text-xs text-slate-400">
+                          / {Number.isInteger(alloc) ? alloc : Number(alloc.toFixed(2))}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {myRequests.length === 0 ? (
+            <EmptyState
+              title="No Leave Applications"
+              description="You haven't submitted any leave applications yet."
+              action={
+                <Button variant="primary" onClick={() => setApplyDialogOpen(true)}>
+                  Apply for Leave
+                </Button>
+              }
+            />
+          ) : (
+            <div className="bg-white rounded-lg border border-slate-200 shadow-sm overflow-hidden">
+              <DataTable columns={myColumns} rows={myRequests} rowKey="id" />
+            </div>
+          )}
+        </div>
       ) : pendingApprovals.length === 0 ? (
         <EmptyState
           title="All Caught Up!"
@@ -482,6 +552,7 @@ export default function LeaveRequestsPage() {
           onClose={() => setApplyDialogOpen(false)}
           onSaved={() => {
             reloadMy();
+            reloadMyBalances();
             reloadPending();
           }}
         />
