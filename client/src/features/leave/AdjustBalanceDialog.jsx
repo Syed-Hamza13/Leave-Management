@@ -8,8 +8,8 @@ import Select from "../../components/ui/Select.jsx";
 import TextInput from "../../components/ui/TextInput.jsx";
 
 /**
- * Edits or creates an individual user's leave balance record, supporting
- * manual adjustments or exact remaining balance override.
+ * Edits or creates an individual user's leave balance record by updating
+ * allocated quota, carry forward, availed, or exact remaining balance.
  */
 export default function AdjustBalanceDialog({
   open,
@@ -39,9 +39,7 @@ export default function AdjustBalanceDialog({
   const [carryForward, setCarryForward] = useState(() =>
     row ? String(row.carryForward) : "0"
   );
-  const [manualAdjustment, setManualAdjustment] = useState(() =>
-    row ? String(row.manualAdjustment) : "0"
-  );
+  const [availed, setAvailed] = useState(() => (row ? String(row.availed ?? 0) : "0"));
   const [useDirectRemaining, setUseDirectRemaining] = useState(false);
   const [targetRemaining, setTargetRemaining] = useState(() =>
     row ? String(row.closingBalance) : String(matchingCatalog?.balance ?? 0)
@@ -51,17 +49,21 @@ export default function AdjustBalanceDialog({
   );
   const [notes, setNotes] = useState(() => row?.notes || "");
 
-  const availed = Number(row?.availed ?? 0);
   const numAllocated = Number(allocatedQuota) || 0;
   const numCarry = Number(carryForward) || 0;
-  const numAdjustment = Number(manualAdjustment) || 0;
+  const numAvailed = Math.max(0, Number(availed) || 0);
+
+  const computedAvailed =
+    useDirectRemaining && numAllocated >= 0
+      ? Math.round(Math.max(0, numAllocated + numCarry - (Number(targetRemaining) || 0)) * 100) / 100
+      : numAvailed;
 
   const computedRemaining =
     numAllocated < 0
       ? -1
       : useDirectRemaining
         ? Number(targetRemaining) || 0
-        : Math.round((numAllocated + numCarry + numAdjustment - availed) * 100) / 100;
+        : Math.round((numAllocated + numCarry - numAvailed) * 100) / 100;
 
   function handleLeaveTypeChange(nextType) {
     setLeaveType(nextType);
@@ -80,7 +82,7 @@ export default function AdjustBalanceDialog({
       year,
       allocatedQuota: numAllocated,
       carryForward: numCarry,
-      manualAdjustment: numAdjustment,
+      availed: numAvailed,
       targetRemainingBalance: useDirectRemaining ? Number(targetRemaining) : null,
       isEligible,
       notes,
@@ -148,25 +150,26 @@ export default function AdjustBalanceDialog({
             />
           ) : (
             <NumberInput
-              id="adj-manual"
-              label={`Manual Adjustment (+/- ${unit})`}
+              id="adj-availed"
+              label={`Availed (${unit})`}
+              min={0}
               step="0.5"
-              value={manualAdjustment}
-              onChange={(e) => setManualAdjustment(e.target.value)}
+              value={availed}
+              onChange={(e) => setAvailed(e.target.value)}
             />
           )}
         </div>
 
         <Checkbox
           id="adj-direct-remaining"
-          label="Set exact remaining balance directly (auto-calculates adjustment)"
+          label="Set exact remaining balance directly (auto-calculates availed)"
           checked={useDirectRemaining}
           onChange={(e) => setUseDirectRemaining(e.target.checked)}
         />
 
         <div className="rounded-card border border-indigo-200 bg-indigo-50/70 px-3.5 py-2.5 text-xs flex items-center justify-between">
           <span className="text-ink-soft">
-            Availed in app: <strong className="text-ink">{availed}</strong> {unit}
+            Availed: <strong className="text-ink">{computedAvailed}</strong> {unit}
           </span>
           <span className="text-sm font-bold text-indigo-800">
             Remaining: {computedRemaining < 0 ? "Unlimited" : `${computedRemaining} ${unit}`}

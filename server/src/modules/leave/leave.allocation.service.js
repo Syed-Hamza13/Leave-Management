@@ -49,15 +49,9 @@ export function computeClosingBalance({
   allocatedQuota = 0,
   carryForward = 0,
   availed = 0,
-  manualAdjustment = 0,
 }) {
   if (Number(allocatedQuota) < 0) return -1;
-  return roundAmount(
-    Number(allocatedQuota) +
-      Number(carryForward) +
-      Number(manualAdjustment) -
-      Number(availed)
-  );
+  return roundAmount(Number(allocatedQuota) + Number(carryForward) - Number(availed));
 }
 
 export function computeUnitDeduction({ leaveUnit = "days", days = 0, session = "full_day" }) {
@@ -419,7 +413,6 @@ function mapBalanceRow(row) {
     allocatedQuota: Number(row.allocated_quota ?? 0),
     carryForward: Number(row.carry_forward ?? 0),
     availed: Number(row.availed ?? 0),
-    manualAdjustment: Number(row.manual_adjustment ?? 0),
     closingBalance: Number(row.closing_balance ?? 0),
     isEligible: Boolean(row.is_eligible),
     isOverridden: Boolean(row.is_overridden),
@@ -577,7 +570,6 @@ export async function initializeUserBalances({
             allocatedQuota: quota,
             carryForward: 0,
             availed: 0,
-            manualAdjustment: 0,
           });
 
           await conn.execute(
@@ -585,10 +577,10 @@ export async function initializeUserBalances({
               INSERT INTO user_leave_balances (
                 user_id, leave_type_record_id, leave_type, year, leave_unit,
                 allocated_quota, carry_forward, availed,
-                manual_adjustment, closing_balance, is_eligible, is_overridden,
+                closing_balance, is_eligible, is_overridden,
                 source_mode, effective_month, created_by, updated_by
               )
-              VALUES (?, ?, ?, ?, ?, ?, 0, 0, 0, ?, 1, 0, ?, ?, ?, ?)
+              VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, 1, 0, ?, ?, ?, ?)
             `,
             [
               user.id,
@@ -614,7 +606,6 @@ export async function initializeUserBalances({
             allocatedQuota: nextQuota,
             carryForward: existing.carryForward,
             availed: existing.availed,
-            manualAdjustment: existing.manualAdjustment,
           });
 
           await conn.execute(
@@ -685,7 +676,7 @@ export async function upsertUserBalance({
   year = new Date().getFullYear(),
   allocatedQuota,
   carryForward,
-  manualAdjustment,
+  availed,
   targetRemainingBalance = null,
   isEligible = true,
   notes = "",
@@ -709,7 +700,6 @@ export async function upsertUserBalance({
   );
 
   const existing = existingRows.length > 0 ? mapBalanceRow(existingRows[0]) : null;
-  const availed = existing ? existing.availed : 0;
 
   const nextAllocated =
     allocatedQuota !== undefined && allocatedQuota !== null
@@ -725,11 +715,11 @@ export async function upsertUserBalance({
         ? existing.carryForward
         : 0;
 
-  let nextAdjustment =
-    manualAdjustment !== undefined && manualAdjustment !== null
-      ? Number(manualAdjustment)
+  let nextAvailed =
+    availed !== undefined && availed !== null
+      ? roundAmount(Math.max(0, Number(availed)))
       : existing
-        ? existing.manualAdjustment
+        ? existing.availed
         : 0;
 
   if (
@@ -737,16 +727,15 @@ export async function upsertUserBalance({
     targetRemainingBalance !== null &&
     nextAllocated >= 0
   ) {
-    nextAdjustment = roundAmount(
-      Number(targetRemainingBalance) - (nextAllocated + nextCarry - availed)
+    nextAvailed = roundAmount(
+      Math.max(0, nextAllocated + nextCarry - Number(targetRemainingBalance))
     );
   }
 
   const closing = computeClosingBalance({
     allocatedQuota: nextAllocated,
     carryForward: nextCarry,
-    availed,
-    manualAdjustment: nextAdjustment,
+    availed: nextAvailed,
   });
 
   await withTransaction(async (conn) => {
@@ -756,10 +745,10 @@ export async function upsertUserBalance({
           INSERT INTO user_leave_balances (
             user_id, leave_type_record_id, leave_type, year, leave_unit,
             allocated_quota, carry_forward, availed,
-            manual_adjustment, closing_balance, is_eligible, is_overridden,
+            closing_balance, is_eligible, is_overridden,
             source_mode, notes, created_by, updated_by
           )
-          VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 1, 'manual', ?, ?, ?)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'manual', ?, ?, ?)
         `,
         [
           uid,
@@ -769,7 +758,7 @@ export async function upsertUserBalance({
           lt?.leaveUnit || "days",
           nextAllocated,
           nextCarry,
-          nextAdjustment,
+          nextAvailed,
           closing,
           isEligible ? 1 : 0,
           notes || null,
@@ -785,7 +774,7 @@ export async function upsertUserBalance({
               leave_unit = ?,
               allocated_quota = ?,
               carry_forward = ?,
-              manual_adjustment = ?,
+              availed = ?,
               closing_balance = ?,
               is_eligible = ?,
               is_overridden = 1,
@@ -798,7 +787,7 @@ export async function upsertUserBalance({
           lt?.leaveUnit || existing.leaveUnit,
           nextAllocated,
           nextCarry,
-          nextAdjustment,
+          nextAvailed,
           closing,
           isEligible ? 1 : 0,
           notes || null,
@@ -819,7 +808,7 @@ export async function upsertUserBalance({
         year: targetYear,
         allocatedQuota: nextAllocated,
         carryForward: nextCarry,
-        manualAdjustment: nextAdjustment,
+        availed: nextAvailed,
         closingBalance: closing,
         isEligible: Boolean(isEligible),
       },
@@ -836,7 +825,7 @@ export async function upsertUserBalance({
 }
 
 /**
- * Bulk-adjusts mid-year balances (closingBalance / manualAdjustment) across multiple entries.
+ * Bulk-adjusts mid-year balances (availed / closingBalance) across multiple entries.
  */
 export async function bulkUpsertUserBalances({
   year = new Date().getFullYear(),
@@ -851,7 +840,7 @@ export async function bulkUpsertUserBalances({
       year,
       allocatedQuota: entry.allocatedQuota,
       carryForward: entry.carryForward,
-      manualAdjustment: entry.manualAdjustment,
+      availed: entry.availed,
       targetRemainingBalance: entry.targetRemainingBalance,
       isEligible: entry.isEligible ?? true,
       notes: entry.notes || "Mid-year balance initialization",
@@ -988,7 +977,6 @@ export async function getMyLeaveBalances({
       allocatedQuota,
       carryForward: alloc?.carryForward ?? 0,
       availed,
-      manualAdjustment: alloc?.manualAdjustment ?? 0,
       closingBalance,
       isUnlimited,
       isMonthlyAllowance,

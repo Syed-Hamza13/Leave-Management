@@ -6,7 +6,7 @@ import Select from "../../components/ui/Select.jsx";
 
 /**
  * Mid-year fast grid editor: lets an administrator enter either
- * "Exact Remaining Balance" or "Manual Adjustment (+/-)" across all users
+ * "Exact Remaining Balance" or "Availed Leaves" across all users
  * for one selected leave type in a single save.
  */
 export default function MidYearBulkDialog({
@@ -22,7 +22,7 @@ export default function MidYearBulkDialog({
   const [selectedType, setSelectedType] = useState(
     () => leaveTypes[0]?.leaveType || ""
   );
-  const [editMode, setEditMode] = useState("remaining"); // "remaining" | "adjustment"
+  const [editMode, setEditMode] = useState("remaining"); // "remaining" | "availed"
   const [edits, setEdits] = useState({});
 
   const activeCatalog = leaveTypes.find((lt) => lt.leaveType === selectedType);
@@ -43,7 +43,6 @@ export default function MidYearBulkDialog({
       const quota = existing ? existing.allocatedQuota : Number(activeCatalog?.balance ?? 0);
       const carry = existing ? existing.carryForward : 0;
       const availed = existing ? existing.availed : 0;
-      const adjustment = existing ? existing.manualAdjustment : 0;
       const closing = existing ? existing.closingBalance : quota;
 
       return {
@@ -53,7 +52,6 @@ export default function MidYearBulkDialog({
         quota,
         carry,
         availed,
-        adjustment,
         closing,
       };
     });
@@ -77,7 +75,7 @@ export default function MidYearBulkDialog({
         const key = `${selectedType}::${r.user.id}`;
         const hasEdit = Object.prototype.hasOwnProperty.call(edits, key);
         const val = Number(
-          hasEdit ? edits[key] : editMode === "remaining" ? r.closing : r.adjustment
+          hasEdit ? edits[key] : editMode === "remaining" ? r.closing : r.availed
         );
 
         return {
@@ -85,7 +83,7 @@ export default function MidYearBulkDialog({
           leaveType: selectedType,
           allocatedQuota: r.quota,
           carryForward: r.carry,
-          manualAdjustment: editMode === "adjustment" ? val : undefined,
+          availed: editMode === "availed" ? Math.max(0, val) : undefined,
           targetRemainingBalance: editMode === "remaining" ? val : null,
           isEligible: r.isEligible,
           notes: "Mid-year bulk balance setup",
@@ -100,7 +98,7 @@ export default function MidYearBulkDialog({
       open={open}
       onClose={saving ? () => {} : onClose}
       title={`Mid-Year Bulk Balance Setup (${year})`}
-      description="Quickly initialize or migrate each employee's current remaining balance or manual adjustment."
+      description="Quickly initialize or migrate each employee's current remaining balance or availed leaves."
       size="lg"
     >
       <form onSubmit={handleSubmit} className="space-y-4">
@@ -122,7 +120,7 @@ export default function MidYearBulkDialog({
             value={editMode}
             options={[
               { value: "remaining", label: "Enter Exact Remaining Balance" },
-              { value: "adjustment", label: "Enter Manual Adjustment (+/-)" },
+              { value: "availed", label: "Enter Availed Leaves" },
             ]}
             onChange={(e) => {
               setEditMode(e.target.value);
@@ -138,9 +136,11 @@ export default function MidYearBulkDialog({
                 <th className="px-3 py-2 text-left font-semibold">Employee</th>
                 <th className="px-3 py-2 text-center font-semibold">Eligibility</th>
                 <th className="px-3 py-2 text-center font-semibold">Quota</th>
-                <th className="px-3 py-2 text-center font-semibold">Availed</th>
                 <th className="px-3 py-2 text-center font-semibold">
-                  {editMode === "remaining" ? "Remaining Balance" : "Adjustment (+/-)"}
+                  {editMode === "remaining" ? "Availed" : "Remaining"}
+                </th>
+                <th className="px-3 py-2 text-center font-semibold">
+                  {editMode === "remaining" ? "Remaining Balance" : "Availed Leaves"}
                 </th>
               </tr>
             </thead>
@@ -165,7 +165,9 @@ export default function MidYearBulkDialog({
                   <td className="px-3 py-2 text-center font-medium">
                     {r.quota < 0 ? "Unlimited" : r.quota}
                   </td>
-                  <td className="px-3 py-2 text-center text-ink-soft">{r.availed}</td>
+                  <td className="px-3 py-2 text-center text-ink-soft">
+                    {editMode === "remaining" ? r.availed : r.quota < 0 ? "Unlimited" : r.closing}
+                  </td>
                   <td className="px-3 py-2 text-center">
                     {r.quota < 0 ? (
                       <span className="text-ink-muted">Unlimited</span>
@@ -173,10 +175,11 @@ export default function MidYearBulkDialog({
                       <input
                         type="number"
                         step="0.5"
+                        min={editMode === "availed" ? 0 : undefined}
                         disabled={!r.isEligible && !r.existing}
                         value={getValue(
                           r.user.id,
-                          editMode === "remaining" ? r.closing : r.adjustment
+                          editMode === "remaining" ? r.closing : r.availed
                         )}
                         onChange={(e) => handleChange(r.user.id, e.target.value)}
                         className="h-8 w-24 rounded border border-line-strong bg-surface px-2 text-center text-xs font-semibold text-ink focus:border-brand focus:outline-none disabled:opacity-50"

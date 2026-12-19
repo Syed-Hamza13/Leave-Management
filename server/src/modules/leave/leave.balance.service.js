@@ -525,7 +525,6 @@ export async function deductLeaveBalance(
       allocatedQuota: Number(row.allocated_quota ?? 0),
       carryForward: Number(row.carry_forward ?? 0),
       availed: nextAvailed,
-      manualAdjustment: Number(row.manual_adjustment ?? 0),
     });
 
     await executor.execute(
@@ -568,7 +567,6 @@ export async function deductLeaveBalance(
     allocatedQuota: lt.balance,
     carryForward: 0,
     availed: deductionAmount,
-    manualAdjustment: 0,
   });
 
   await executor.execute(
@@ -576,10 +574,10 @@ export async function deductLeaveBalance(
       INSERT INTO user_leave_balances (
         user_id, leave_type_record_id, leave_type, year, leave_unit,
         allocated_quota, carry_forward, availed,
-        manual_adjustment, closing_balance, is_eligible, is_overridden,
+        closing_balance, is_eligible, is_overridden,
         source_mode, created_by, updated_by
       )
-      VALUES (?, ?, ?, ?, ?, ?, 0, ?, 0, ?, 1, 0, 'full', ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, 1, 0, 'full', ?, ?)
     `,
     [
       userId,

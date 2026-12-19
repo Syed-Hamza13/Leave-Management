@@ -185,7 +185,6 @@ export default function LeaveAllocationsPage() {
           allocatedQuota: 0,
           carryForward: 0,
           availed: 0,
-          manualAdjustment: 0,
           closingBalance: 0,
           isEligible: false,
           isOverridden: false,
@@ -351,19 +350,6 @@ export default function LeaveAllocationsPage() {
       key: "availed",
       header: "Availed",
       render: (row) => <span className="text-slate-700">{formatNumber(row.availed)}</span>,
-    },
-    {
-      key: "manualAdjustment",
-      header: "Adj.",
-      render: (row) => {
-        const adj = Number(row.manualAdjustment) || 0;
-        if (adj === 0) return <span className="text-slate-400">0</span>;
-        return (
-          <span className={adj > 0 ? "text-emerald-700 font-medium" : "text-rose-700 font-medium"}>
-            {adj > 0 ? `+${formatNumber(adj)}` : formatNumber(adj)}
-          </span>
-        );
-      },
     },
     {
       key: "closingBalance",
