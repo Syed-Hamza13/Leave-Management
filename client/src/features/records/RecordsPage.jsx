@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 
 import Badge from "../../components/ui/Badge.jsx";
@@ -80,12 +80,17 @@ export default function RecordsPage() {
   const table = tableData?.data ?? null;
   const columns = useMemo(() => table?.columns ?? [], [table]);
 
+  const allowSystemColumns = table?.storageKind === "system_leave_types";
+
   const browsable = useMemo(
     () =>
       columns.filter(
-        (column) => !column.isSystem && column.isVisible && column.status === "active"
+        (column) =>
+          (!column.isSystem || allowSystemColumns) &&
+          column.isVisible &&
+          column.status === "active"
       ),
-    [columns]
+    [columns, allowSystemColumns]
   );
 
   const { optionsFor } = useEntryOptions(columns);
@@ -123,11 +128,11 @@ export default function RecordsPage() {
   const facetColumns = useMemo(
     () =>
       columns.filter((column) => {
-        if (column.isSystem || !column.isFilterable) return false;
+        if ((column.isSystem && !allowSystemColumns) || !column.isFilterable) return false;
 
         return FACET_STORAGES.has(getDataType(column.dataType)?.storage);
       }),
-    [columns, getDataType]
+    [columns, allowSystemColumns, getDataType]
   );
 
   function facetLoader(column) {

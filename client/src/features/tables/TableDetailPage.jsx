@@ -258,11 +258,15 @@ export default function TableDetailPage() {
   }
 
   /*
-   * Custom columns can be added and managed on system_users tables, while core system
-   * columns remain permanently protected. The table itself cannot be archived if it is system.
+   * Custom columns can be added and managed on system_users and system_leave_types tables,
+   * while core system columns remain permanently protected. The table itself cannot be archived if it is system.
    */
   const canManageColumns =
-    canManage && table.status === "active" && (!table.isSystem || table.storageKind === "system_users");
+    canManage &&
+    table.status === "active" &&
+    (!table.isSystem ||
+      table.storageKind === "system_users" ||
+      table.storageKind === "system_leave_types");
   const canArchiveTable = canManage && !table.isSystem && table.status === "active";
 
   return (

@@ -464,6 +464,18 @@ export async function countMappingsForTable(tableId) {
 }
 
 export async function countRecordsForTable(tableId) {
+  const [tableRows] = await db.execute(
+    `SELECT storage_kind FROM table_definitions WHERE id = ? LIMIT 1`,
+    [tableId]
+  );
+
+  if (tableRows[0]?.storage_kind === "system_leave_types") {
+    const [ltRows] = await db.execute(
+      `SELECT COUNT(*) AS total FROM leave_types WHERE status = 'active'`
+    );
+    return Number(ltRows[0]?.total || 0);
+  }
+
   const [rows] = await db.execute(
     `
       SELECT COUNT(*) AS total

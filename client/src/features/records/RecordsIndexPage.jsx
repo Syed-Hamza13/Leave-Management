@@ -19,7 +19,9 @@ export default function RecordsIndexPage() {
     refresh();
   }, [refresh]);
 
-  const tables = (lookups.tables ?? []).filter((table) => table.storageKind === "managed");
+  const tables = (lookups.tables ?? []).filter(
+    (table) => table.storageKind === "managed" || table.storageKind === "system_leave_types"
+  );
 
   if (loading) return <LoadingState label="Loading tables…" />;
 

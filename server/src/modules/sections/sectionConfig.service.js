@@ -24,7 +24,7 @@ async function assertSectionConfigurationTriple({ formId, tableId, mappingId }) 
     throw badRequest("The selected table does not exist.", { code: "TABLE_NOT_FOUND" });
   }
 
-  if (table.storageKind !== "managed") {
+  if (table.storageKind !== "managed" && table.storageKind !== "system_leave_types") {
     throw conflict("Section records cannot be stored in a system-managed table.", {
       code: "SYSTEM_TABLE_READONLY",
     });

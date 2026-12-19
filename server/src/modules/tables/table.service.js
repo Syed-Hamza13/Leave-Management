@@ -351,7 +351,11 @@ export async function addColumn(tableId, payload, actor) {
    * table above all — so their shape is fixed here rather than left to whatever
    * the browser sends. For system_users, custom non-system columns are permitted.
    */
-  if (table.isSystem && table.storageKind !== "system_users") {
+  if (
+    table.isSystem &&
+    table.storageKind !== "system_users" &&
+    table.storageKind !== "system_leave_types"
+  ) {
     throw conflict("Columns of a system table cannot be added.", {
       code: "SYSTEM_TABLE_LOCKED",
     });

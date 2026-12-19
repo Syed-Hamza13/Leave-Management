@@ -91,8 +91,10 @@ export function initialValuesFromFields(fields, entries, storedValues) {
 export function pickDisplayKey(table) {
   if (table?.displayColumnKey) return table.displayColumnKey;
 
+  const allowSystem = table?.storageKind === "system_leave_types";
   const preferred = (table?.columns ?? []).find(
-    (column) => !column.isSystem && column.isVisible && column.status === "active"
+    (column) =>
+      (!column.isSystem || allowSystem) && column.isVisible && column.status === "active"
   );
 
   return preferred?.key ?? null;

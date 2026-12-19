@@ -22,7 +22,7 @@ export const listTablesQuerySchema = z.object({
   pageSize: z.coerce.number().int().positive().max(200).optional(),
   search: z.string().trim().max(200).optional(),
   status: z.enum(["active", "archived"]).optional(),
-  storageKind: z.enum(["managed", "system_users"]).optional(),
+  storageKind: z.enum(["managed", "system_users", "system_leave_types"]).optional(),
   includeColumns: z
     .enum(["true", "false"])
     .optional()

@@ -278,9 +278,15 @@ export async function removeOption(dropdownId, optionId, actor) {
   const columns = await findColumnsUsingDropdown(dropdownId);
 
   for (const column of columns) {
-    const usage = column.is_system
-      ? await countProfileValuesUsingOptionValue(column.id, option.value)
-      : await countRecordsUsingOptionValue(column.table_id, column.column_key, option.value);
+    const usage =
+      column.storage_kind === "system_leave_types"
+        ? await countRecordsUsingOptionValue(column.table_id, column.column_key, option.value, {
+            storageKind: column.storage_kind,
+            physicalColumn: column.physical_column,
+          })
+        : column.is_system
+          ? await countProfileValuesUsingOptionValue(column.id, option.value)
+          : await countRecordsUsingOptionValue(column.table_id, column.column_key, option.value);
 
     if (usage > 0) {
       throw conflict(

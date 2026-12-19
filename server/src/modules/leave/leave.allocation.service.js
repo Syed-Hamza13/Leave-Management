@@ -88,51 +88,56 @@ export async function getLeaveTypesCatalogTableId() {
 }
 
 /**
- * Reads active Leave Types & Quota definitions from the Leave Balance & Types table.
+ * Reads active Leave Types & Quota definitions directly from the physical `leave_types` table.
  */
 export async function getLeaveTypesCatalog() {
-  const tableId = await getLeaveTypesCatalogTableId();
-  if (!tableId) return [];
-
   const [rows] = await db.execute(
     `
-      SELECT id, data, created_at, updated_at
-      FROM table_records
-      WHERE table_id = ? AND status = 'active'
+      SELECT *
+      FROM leave_types
+      WHERE status = 'active'
       ORDER BY id ASC
-    `,
-    [tableId]
+    `
   );
 
-  const catalog = [];
-  for (const row of rows) {
-    const v = parseJsonColumn(row.data, {});
-    const name = String(v.leave_type ?? v.name ?? v.title ?? "").trim();
-    if (!name) continue;
-
-    catalog.push({
+  return rows.map((row) => {
+    const custom = parseJsonColumn(row.custom_values, {});
+    const accrualFrequency = String(row.accrual_frequency ?? "yearly").trim().toLowerCase();
+    return {
       recordId: Number(row.id),
-      leaveType: name,
-      balance: Number(v.balance ?? v.quota ?? v.annual_quota ?? 0),
-      leaveUnit: String(v.leave_unit ?? "days").trim().toLowerCase() || "days",
-      carryForward: Boolean(v.carry_forward),
-      entitlementPeriod: v.entitlement_period ?? "1_year",
-      accrualFrequency: String(v.accrual_frequency ?? v.accrual_freqency ?? "yearly")
-        .trim()
-        .toLowerCase(),
-      accrualStartMonth: v.accrual_start_month ?? "January",
-      accrualEndMonth: v.accrual_end_month ?? v.acccrual_end_month ?? "December",
-      accrualAmount: Number(v.accrual_amount ?? 0),
-      finalAccrualMonth: v.final_accrual_month ?? null,
+      leaveType: String(row.leave_type || "").trim(),
+      balance: Number(row.balance ?? 0),
+      leaveUnit: String(row.leave_unit ?? "days").trim().toLowerCase() || "days",
+      carryForward: Boolean(row.carry_forward),
+      entitlementPeriod: row.entitlement_period ?? "1_year",
+      accrualFrequency,
+      accrualStartMonth: row.accrual_start_month ?? "January",
+      accrualEndMonth: row.accrual_end_month ?? "December",
+      accrualAmount: Number(row.accrual_amount ?? 0),
+      finalAccrualMonth: row.final_accrual_month ?? null,
       finalAccrualAmount:
-        v.final_accrual_amount !== null && v.final_accrual_amount !== undefined
-          ? Number(v.final_accrual_amount)
+        row.final_accrual_amount !== null && row.final_accrual_amount !== undefined
+          ? Number(row.final_accrual_amount)
           : null,
-      values: v,
-    });
-  }
-
-  return catalog;
+      values: {
+        ...custom,
+        leave_type: String(row.leave_type || "").trim(),
+        balance: Number(row.balance ?? 0),
+        carry_forward: Boolean(row.carry_forward),
+        leave_unit: String(row.leave_unit ?? "days").trim().toLowerCase() || "days",
+        entitlement_period: row.entitlement_period ?? "1_year",
+        accrual_frequency: accrualFrequency,
+        accrual_start_month: row.accrual_start_month ?? "January",
+        accrual_end_month: row.accrual_end_month ?? "December",
+        accrual_amount: Number(row.accrual_amount ?? 0),
+        final_accrual_month: row.final_accrual_month ?? null,
+        final_accrual_amount:
+          row.final_accrual_amount !== null && row.final_accrual_amount !== undefined
+            ? Number(row.final_accrual_amount)
+            : null,
+      },
+    };
+  });
 }
 
 /**

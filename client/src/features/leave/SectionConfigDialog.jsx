@@ -45,9 +45,12 @@ export default function SectionConfigDialog({
 
   const { run, pending, error } = useMutation();
 
-  const allForms = lookupsData?.data?.forms ?? lookups.forms ?? [];
+  const allForms = useMemo(
+    () => lookupsData?.data?.forms ?? lookups.forms ?? [],
+    [lookupsData, lookups.forms]
+  );
   const allTables = (lookupsData?.data?.tables ?? lookups.tables ?? []).filter(
-    (table) => table.storageKind === "managed"
+    (table) => table.storageKind === "managed" || table.storageKind === "system_leave_types"
   );
 
   const formOptions = useMemo(() => {

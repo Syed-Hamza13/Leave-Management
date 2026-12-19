@@ -12,6 +12,18 @@ import { findProfileValuesByUserIds } from "../users/user.repository.js";
 import { getActiveMappingWithEntries } from "../mappings/mapping.service.js";
 import { findOptionByValue } from "../dropdowns/dropdown.repository.js";
 import {
+  archiveLeaveTypeRecordById,
+  buildLeaveTypeDescriptors,
+  countActiveLeaveTypeRecords,
+  countLeaveTypeRecords,
+  findLeaveTypeFacetValues,
+  findLeaveTypeRecordById,
+  findLeaveTypeRecords,
+  insertLeaveTypeRecord,
+  mapLeaveTypeRowToRecord,
+  updateLeaveTypeRecordValues,
+} from "../leave/leaveTypesStorage.repository.js";
+import {
   syncRelationOnWrite,
   syncInverseRelationOnWrite,
   hydrateInverseRelationColumns,
@@ -40,15 +52,23 @@ const FACET_STORAGES = new Set([
   STORAGE_FAMILIES.DATE,
 ]);
 
+function isLeaveTypesTable(table) {
+  return table?.storageKind === "system_leave_types";
+}
+
+function isColumnIncludedForRecordTable(table, column) {
+  return !column.isSystem || isLeaveTypesTable(table);
+}
+
 /*
- * Records are only served for administrator-defined tables. The seeded `users`
- * table is exposed to the table builder for visibility, but its rows belong to
- * the auth/user service: a generic record write there could alter login data.
+ * Records are served for administrator-defined tables and physical system
+ * extension tables such as leave_types (`system_leave_types`). The seeded `users`
+ * table stays under explicit auth/user service control.
  */
 async function assertRecordTable(tableId) {
   const table = await getActiveTableWithColumns(tableId);
 
-  if (table.storageKind !== "managed") {
+  if (table.storageKind !== "managed" && table.storageKind !== "system_leave_types") {
     throw conflict("Records for this table are managed by a dedicated service.", {
       code: "SYSTEM_TABLE_READONLY",
     });
@@ -61,7 +81,7 @@ function editableColumnsByKey(table) {
   const columns = new Map();
 
   for (const column of table.columns) {
-    if (column.isSystem) continue;
+    if (!isColumnIncludedForRecordTable(table, column)) continue;
 
     columns.set(column.key, column);
   }
@@ -224,7 +244,9 @@ async function resolveMappedValues(formId, tableId, values, table) {
   const warnings = table.columns
     .filter(
       (column) =>
-        column.isRequired && !column.isSystem && !columnsByKey.has(column.key)
+        column.isRequired &&
+        isColumnIncludedForRecordTable(table, column) &&
+        !columnsByKey.has(column.key)
     )
     .map(
       (column) =>
@@ -285,7 +307,11 @@ async function runIntegrityChecks(checks) {
         continue;
       }
 
-      const found = await countActiveRecordsInTable(check.targetTableId, ids);
+      const targetTable = await findTableById(check.targetTableId);
+      const found =
+        targetTable?.storageKind === "system_leave_types"
+          ? await countActiveLeaveTypeRecords(ids)
+          : await countActiveRecordsInTable(check.targetTableId, ids);
 
       if (found !== ids.length) {
         fieldError(errors, check.key, `${check.label} points at a record that does not exist.`);
@@ -338,7 +364,20 @@ async function hydrateLookupColumns(tableId, records) {
       if (val !== undefined && val !== null && val !== "") {
         if (Array.isArray(val)) {
           val.forEach((id) => targetIds.add(Number(id)));
-        } else {
+        } else if (targetTable?.storageKind === "system_leave_types") {
+      const ids = [...targetIds];
+      const placeholders = ids.map(() => "?").join(",");
+      const targetCols = await findColumnsByTableId(targetTableId, { includeArchived: false });
+      const [ltRows] = await db.execute(
+        `SELECT * FROM leave_types WHERE id IN (${placeholders})`,
+        ids
+      );
+      const targetMeta = { ...targetTable, columns: targetCols };
+      for (const ltRow of ltRows) {
+        const mapped = mapLeaveTypeRowToRecord(ltRow, targetMeta);
+        targetValuesMap.set(Number(ltRow.id), mapped.values);
+      }
+    } else {
           targetIds.add(Number(val));
         }
       }
@@ -368,6 +407,19 @@ async function hydrateLookupColumns(tableId, records) {
           ...prof,
         });
       }
+    } else if (targetTable?.storageKind === "system_leave_types") {
+      const ids = [...targetIds];
+      const placeholders = ids.map(() => "?").join(",");
+      const targetCols = await findColumnsByTableId(targetTableId, { includeArchived: false });
+      const [ltRows] = await db.execute(
+        `SELECT * FROM leave_types WHERE id IN (${placeholders})`,
+        ids
+      );
+      const targetMeta = { ...targetTable, columns: targetCols };
+      for (const ltRow of ltRows) {
+        const mapped = mapLeaveTypeRowToRecord(ltRow, targetMeta);
+        targetValuesMap.set(Number(ltRow.id), mapped.values);
+      }
     } else {
       const ids = [...targetIds];
       const placeholders = ids.map(() => "?").join(",");
@@ -389,11 +441,37 @@ async function hydrateLookupColumns(tableId, records) {
             .map((id) => targetValuesMap.get(Number(id))?.[targetColumnKey])
             .filter((v) => v !== undefined && v !== null)
             .join(", ");
-        } else {
+        } else if (targetTable?.storageKind === "system_leave_types") {
+      const ids = [...targetIds];
+      const placeholders = ids.map(() => "?").join(",");
+      const targetCols = await findColumnsByTableId(targetTableId, { includeArchived: false });
+      const [ltRows] = await db.execute(
+        `SELECT * FROM leave_types WHERE id IN (${placeholders})`,
+        ids
+      );
+      const targetMeta = { ...targetTable, columns: targetCols };
+      for (const ltRow of ltRows) {
+        const mapped = mapLeaveTypeRowToRecord(ltRow, targetMeta);
+        targetValuesMap.set(Number(ltRow.id), mapped.values);
+      }
+    } else {
           const targetRow = targetValuesMap.get(Number(refVal));
           r.values[col.key] = targetRow?.[targetColumnKey] ?? null;
         }
-      } else {
+      } else if (targetTable?.storageKind === "system_leave_types") {
+      const ids = [...targetIds];
+      const placeholders = ids.map(() => "?").join(",");
+      const targetCols = await findColumnsByTableId(targetTableId, { includeArchived: false });
+      const [ltRows] = await db.execute(
+        `SELECT * FROM leave_types WHERE id IN (${placeholders})`,
+        ids
+      );
+      const targetMeta = { ...targetTable, columns: targetCols };
+      for (const ltRow of ltRows) {
+        const mapped = mapLeaveTypeRowToRecord(ltRow, targetMeta);
+        targetValuesMap.set(Number(ltRow.id), mapped.values);
+      }
+    } else {
         r.values[col.key] = null;
       }
     }
@@ -404,12 +482,15 @@ async function hydrateLookupColumns(tableId, records) {
 
 export async function listRecords(tableId, query) {
   const table = await assertRecordTable(tableId);
+  const leaveTypesMode = isLeaveTypesTable(table);
 
-  const descriptors = buildRecordDescriptors(table.columns);
+  const descriptors = leaveTypesMode
+    ? buildLeaveTypeDescriptors(table.columns)
+    : buildRecordDescriptors(table.columns);
   const resolveColumn = (key) => descriptors.get(key) ?? null;
 
   let searchable = table.columns
-    .filter((column) => !column.isSystem && column.isSearchable)
+    .filter((column) => isColumnIncludedForRecordTable(table, column) && column.isSearchable)
     .map((column) => descriptors.get(column.key))
     .filter(
       (descriptor) =>
@@ -421,7 +502,7 @@ export async function listRecords(tableId, query) {
 
   if (searchable.length === 0) {
     searchable = table.columns
-      .filter((column) => !column.isSystem && column.isVisible)
+      .filter((column) => isColumnIncludedForRecordTable(table, column) && column.isVisible)
       .map((column) => descriptors.get(column.key))
       .filter(
         (descriptor) =>
@@ -433,7 +514,9 @@ export async function listRecords(tableId, query) {
   }
 
   const allowedSortKeys = [
-    ...table.columns.filter((column) => !column.isSystem).map((column) => column.key),
+    ...table.columns
+      .filter((column) => isColumnIncludedForRecordTable(table, column))
+      .map((column) => column.key),
     ...SYSTEM_SORT_KEYS,
   ];
 
@@ -445,10 +528,10 @@ export async function listRecords(tableId, query) {
   const search = parseSearch(query);
   const sortTerms = parseSort(query, allowedSortKeys, DEFAULT_SORT);
 
-  const conditions = ["r.table_id = ?", "r.status = ?"];
-  const baseParams = [tableId, query.status || "active"];
+  const conditions = leaveTypesMode ? ["lt.status = ?"] : ["r.table_id = ?", "r.status = ?"];
+  const baseParams = leaveTypesMode ? [query.status || "active"] : [tableId, query.status || "active"];
 
-  if (query.organizationEntityId) {
+  if (!leaveTypesMode && query.organizationEntityId) {
     conditions.push("r.organization_entity_id = ?");
     baseParams.push(query.organizationEntityId);
   }
@@ -464,18 +547,29 @@ export async function listRecords(tableId, query) {
   const orderBy = buildOrderByClause({
     sortTerms,
     resolveColumn,
-    fallbackSql: "r.id DESC",
+    fallbackSql: leaveTypesMode ? "lt.id DESC" : "r.id DESC",
   });
 
-  const [records, total] = await Promise.all([
-    findRecords({
-      where,
-      orderBy,
-      limit: pagination.limit,
-      offset: pagination.offset,
-    }),
-    countRecords({ where }),
-  ]);
+  const [records, total] = leaveTypesMode
+    ? await Promise.all([
+        findLeaveTypeRecords({
+          table,
+          where,
+          orderBy,
+          limit: pagination.limit,
+          offset: pagination.offset,
+        }),
+        countLeaveTypeRecords({ where }),
+      ])
+    : await Promise.all([
+        findRecords({
+          where,
+          orderBy,
+          limit: pagination.limit,
+          offset: pagination.offset,
+        }),
+        countRecords({ where }),
+      ]);
 
   await hydrateLookupColumns(table.id, records);
   await hydrateInverseRelationColumns({ tableId: table.id, records });
@@ -484,7 +578,15 @@ export async function listRecords(tableId, query) {
 }
 
 export async function getRecord(tableId, recordId) {
-  const record = await findRecordById(tableId, recordId);
+  const table = await findTableById(tableId);
+  let record = null;
+
+  if (table?.storageKind === "system_leave_types") {
+    const columns = await findColumnsByTableId(tableId, { includeArchived: false });
+    record = await findLeaveTypeRecordById({ ...table, columns }, recordId);
+  } else {
+    record = await findRecordById(tableId, recordId);
+  }
 
   if (!record) {
     throw notFound("Record not found.", { code: "RECORD_NOT_FOUND" });
@@ -540,13 +642,19 @@ async function prepareCreate(tableId, payload, options = {}) {
 }
 
 async function writeCreate(connection, tableId, prepared, actor) {
-  const recordId = await insertRecord(connection, {
-    tableId,
-    schemaVersion: prepared.table.schemaVersion,
-    data: prepared.data,
-    organizationEntityId: prepared.organizationEntityId,
-    actorUserId: actor?.userId ?? null,
-  });
+  const recordId = isLeaveTypesTable(prepared.table)
+    ? await insertLeaveTypeRecord(connection, {
+        table: prepared.table,
+        data: prepared.data,
+        actorUserId: actor?.userId ?? null,
+      })
+    : await insertRecord(connection, {
+        tableId,
+        schemaVersion: prepared.table.schemaVersion,
+        data: prepared.data,
+        organizationEntityId: prepared.organizationEntityId,
+        actorUserId: actor?.userId ?? null,
+      });
 
   await syncRelationOnWrite({
     connection,
@@ -655,12 +763,21 @@ async function prepareUpdate(tableId, recordId, payload) {
 }
 
 async function writeUpdate(connection, tableId, recordId, prepared, actor) {
-  await updateRecordValues(connection, recordId, {
-    data: prepared.merged,
-    schemaVersion: prepared.table.schemaVersion,
-    organizationEntityId: prepared.organizationEntityId,
-    actorUserId: actor?.userId ?? null,
-  });
+  if (isLeaveTypesTable(prepared.table)) {
+    await updateLeaveTypeRecordValues(connection, {
+      table: prepared.table,
+      recordId,
+      mergedData: prepared.merged,
+      actorUserId: actor?.userId ?? null,
+    });
+  } else {
+    await updateRecordValues(connection, recordId, {
+      data: prepared.merged,
+      schemaVersion: prepared.table.schemaVersion,
+      organizationEntityId: prepared.organizationEntityId,
+      actorUserId: actor?.userId ?? null,
+    });
+  }
 
   await syncRelationOnWrite({
     connection,
@@ -721,6 +838,7 @@ export async function updateRecordInTransaction(
  * by relation columns in other tables, so rows are never removed outright.
  */
 export async function archiveRecord(tableId, recordId, actor) {
+  const table = await findTableById(tableId);
   const existing = await getRecord(tableId, recordId);
 
   /*
@@ -733,7 +851,9 @@ export async function archiveRecord(tableId, recordId, actor) {
   }
 
   await withTransaction(async (connection) => {
-    const archived = await archiveRecordById(connection, recordId, actor?.userId ?? null);
+    const archived = isLeaveTypesTable(table)
+      ? await archiveLeaveTypeRecordById(connection, recordId, actor?.userId ?? null)
+      : await archiveRecordById(connection, recordId, actor?.userId ?? null);
 
     if (!archived) {
       throw conflict("This record has already been archived.", { code: "RECORD_ARCHIVED" });
@@ -756,9 +876,10 @@ export async function archiveRecord(tableId, recordId, actor) {
 
 export async function listFacetValues(tableId, query) {
   const table = await assertRecordTable(tableId);
+  const leaveTypesMode = isLeaveTypesTable(table);
 
   const column = table.columns.find(
-    (entry) => entry.key === query.column && !entry.isSystem
+    (entry) => entry.key === query.column && isColumnIncludedForRecordTable(table, entry)
   );
 
   if (!column) {
@@ -771,7 +892,9 @@ export async function listFacetValues(tableId, query) {
     throw badRequest(`"${query.column}" is not filterable.`, { code: "COLUMN_NOT_FILTERABLE" });
   }
 
-  const descriptors = buildRecordDescriptors([column]);
+  const descriptors = leaveTypesMode
+    ? buildLeaveTypeDescriptors([column])
+    : buildRecordDescriptors([column]);
   const descriptor = descriptors.get(column.key);
 
   if (!descriptor || !FACET_STORAGES.has(descriptor.storage)) {
@@ -783,13 +906,20 @@ export async function listFacetValues(tableId, query) {
   const pagination = parsePagination(query);
   const search = parseSearch(query);
 
-  const { values, total } = await findFacetValues({
-    descriptor,
-    tableId,
-    search,
-    limit: pagination.limit,
-    offset: pagination.offset,
-  });
+  const { values, total } = leaveTypesMode
+    ? await findLeaveTypeFacetValues({
+        descriptor,
+        search,
+        limit: pagination.limit,
+        offset: pagination.offset,
+      })
+    : await findFacetValues({
+        descriptor,
+        tableId,
+        search,
+        limit: pagination.limit,
+        offset: pagination.offset,
+      });
 
   return { values, total, pagination };
 }

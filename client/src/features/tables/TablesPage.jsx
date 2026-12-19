@@ -155,7 +155,8 @@ export default function TablesPage() {
             placeholder="All tables"
             options={[
               { value: "managed", label: "Managed" },
-              { value: "system_users", label: "System" },
+              { value: "system_users", label: "System (Users)" },
+              { value: "system_leave_types", label: "System (Leave Types)" },
             ]}
           />
         </div>

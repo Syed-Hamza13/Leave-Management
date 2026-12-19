@@ -347,11 +347,12 @@ export async function applyOptionOrder(connection, dropdownId, orderedIds) {
 export async function findColumnsUsingDropdown(dropdownId) {
   const [rows] = await db.execute(
     `
-      SELECT id, table_id, column_key, is_system, physical_column
-      FROM column_definitions
-      WHERE data_type = 'dropdown'
-        AND config IS NOT NULL
-        AND JSON_EXTRACT(config, '$.dropdownId') = ?
+      SELECT c.id, c.table_id, c.column_key, c.is_system, c.physical_column, td.storage_kind
+      FROM column_definitions c
+      INNER JOIN table_definitions td ON td.id = c.table_id
+      WHERE c.data_type = 'dropdown'
+        AND c.config IS NOT NULL
+        AND JSON_EXTRACT(c.config, '$.dropdownId') = ?
     `,
     [dropdownId]
   );
@@ -359,7 +360,29 @@ export async function findColumnsUsingDropdown(dropdownId) {
   return rows;
 }
 
-export async function countRecordsUsingOptionValue(tableId, columnKey, optionValue) {
+const SAFE_LEAVE_TYPE_DROPDOWN_COLS = new Set(["leave_unit", "entitlement_period", "accrual_frequency"]);
+
+export async function countRecordsUsingOptionValue(tableId, columnKey, optionValue, options = {}) {
+  if (options.storageKind === "system_leave_types") {
+    if (options.physicalColumn && SAFE_LEAVE_TYPE_DROPDOWN_COLS.has(options.physicalColumn)) {
+      const [ltRows] = await db.execute(
+        `SELECT COUNT(*) AS total FROM leave_types WHERE ${options.physicalColumn} = ?`,
+        [optionValue]
+      );
+      return Number(ltRows[0]?.total || 0);
+    }
+
+    const [customRows] = await db.execute(
+      `
+        SELECT COUNT(*) AS total
+        FROM leave_types
+        WHERE JSON_UNQUOTE(JSON_EXTRACT(custom_values, ?)) = ?
+      `,
+      [recordJsonPath(columnKey), optionValue]
+    );
+    return Number(customRows[0]?.total || 0);
+  }
+
   const [rows] = await db.execute(
     `
       SELECT COUNT(*) AS total

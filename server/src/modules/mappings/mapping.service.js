@@ -31,9 +31,15 @@ export function isColumnMappable(column, table) {
 
   if (!column.isSystem) return true;
 
-  return (
-    table.storageKind === "system_users" && USER_SAFE_SYSTEM_COLUMNS.has(column.key)
-  );
+  if (table.storageKind === "system_users") {
+    return USER_SAFE_SYSTEM_COLUMNS.has(column.key);
+  }
+
+  if (table.storageKind === "system_leave_types") {
+    return Boolean(column.physicalColumn);
+  }
+
+  return false;
 }
 
 export async function listMappings(query) {
@@ -272,7 +278,7 @@ async function validateEntries({ formFields, columns, table, entries }) {
     .filter(
       (column) =>
         column.isRequired &&
-        !column.isSystem &&
+        (!column.isSystem || table.storageKind === "system_leave_types") &&
         !seenColumns.has(Number(column.id))
     )
     .map((column) => `"${column.label}" is required but not mapped.`);

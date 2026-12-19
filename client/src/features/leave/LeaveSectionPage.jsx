@@ -87,7 +87,10 @@ export default function LeaveSectionPage({
   const tableColumns = useMemo(
     () =>
       (configuredTable?.columns ?? []).filter(
-        (c) => !c.isSystem && c.isVisible && c.status === "active"
+        (c) =>
+          c.isVisible &&
+          c.status === "active" &&
+          (!c.isSystem || configuredTable?.storageKind === "system_leave_types")
       ),
     [configuredTable]
   );
