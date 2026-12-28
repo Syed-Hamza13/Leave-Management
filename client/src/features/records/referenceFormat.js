@@ -1,3 +1,4 @@
+import { formatDateDDMMYYYY, formatDateTimeDDMMYYYY } from "../../lib/dates.js";
 import { formatRecordValue } from "./recordValues.js";
 
 const SEPARATOR_MAP = {
@@ -85,6 +86,18 @@ export function formatTargetColumnValue(
 
   if (storage === "boolean" || columnMeta?.dataType === "toggle" || columnMeta?.dataType === "checkbox") {
     return rawValue ? "Yes" : "No";
+  }
+
+  if (storage === "date" || columnMeta?.dataType === "date") {
+    return formatDateDDMMYYYY(rawValue);
+  }
+
+  if (
+    columnMeta?.key === "last_login_at" ||
+    columnMeta?.key === "created_at" ||
+    columnMeta?.key === "updated_at"
+  ) {
+    return formatDateTimeDDMMYYYY(rawValue);
   }
 
   if (Array.isArray(rawValue)) {

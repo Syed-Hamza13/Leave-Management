@@ -1,6 +1,6 @@
 import { useState, useEffect } from "react";
 import { createPortal } from "react-dom";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import Badge from "../../components/ui/Badge.jsx";
 import Button from "../../components/ui/Button.jsx";
 import ConfirmDialog from "../../components/ui/ConfirmDialog.jsx";
@@ -12,9 +12,12 @@ import Textarea from "../../components/ui/Textarea.jsx";
 import { useToast } from "../../components/ui/ToastContext.js";
 import useAsyncData from "../../hooks/useAsyncData.js";
 import useMutation from "../../hooks/useMutation.js";
+import { formatDateRangeDDMMYYYY } from "../../lib/dates.js";
 import { errorMessage } from "../../services/errors.js";
 import { leave as leaveApi } from "../../services/resources.js";
 import ApplyLeaveDialog from "./ApplyLeaveDialog.jsx";
+import LeavePayBadges from "./LeavePayBadges.jsx";
+import LwpHistoryModal from "./LwpHistoryModal.jsx";
 
 /**
  * Reusable floating React Portal tooltip to prevent ANY table boundary clipping or scrollbars.
@@ -136,6 +139,7 @@ export default function LeaveRequestsPage() {
     setSearchParams(tab === "pending" ? { tab: "pending" } : {}, { replace: true });
   };
   const [applyDialogOpen, setApplyDialogOpen] = useState(false);
+  const [lwpModalOpen, setLwpModalOpen] = useState(false);
 
   // Approval / Rejection Action State
   const [reviewDialog, setReviewDialog] = useState(null); // { request, action: 'approve' | 'reject' }
@@ -151,10 +155,18 @@ export default function LeaveRequestsPage() {
     reload: reloadMy,
   } = useAsyncData("leave-my-requests", () => leaveApi.myRequests());
 
+  const currentYear = new Date().getFullYear();
+
   // Load My Leave Balances (eligible types for current year)
   const { data: myBalancesData, reload: reloadMyBalances } = useAsyncData(
     "leave-my-balances",
     () => leaveApi.myBalances()
+  );
+
+  // Load My LWP History
+  const { data: myLwpData, reload: reloadMyLwp } = useAsyncData(
+    `leave-my-lwp-${currentYear}`,
+    () => leaveApi.myLwp({ year: currentYear })
   );
 
   // Load Pending Approvals
@@ -166,7 +178,15 @@ export default function LeaveRequestsPage() {
 
   const myRequests = myData?.data?.items ?? [];
   const pendingApprovals = pendingData?.data?.items ?? [];
-  const myBalances = (myBalancesData?.data ?? []).filter((b) => b.isEligible !== false);
+  const allMyBalances = myBalancesData?.data ?? [];
+  const hasUnpaidType = allMyBalances.some((b) => b.payType === "unpaid");
+  const myBalances = allMyBalances.filter(
+    (b) =>
+      b.isEligible !== false &&
+      b.payType !== "unpaid" &&
+      (b.leaveCategory !== "special" || b.isInitialized || Number(b.availed) > 0)
+  );
+  const myLwp = myLwpData?.data || { items: [], totalCount: 0, totalDays: 0 };
 
   async function handleReviewSubmit(e) {
     e.preventDefault();
@@ -197,6 +217,7 @@ export default function LeaveRequestsPage() {
     reloadPending();
     reloadMy();
     reloadMyBalances();
+    reloadMyLwp();
     window.dispatchEvent(new CustomEvent("notifications:refresh"));
   }
 
@@ -254,9 +275,8 @@ export default function LeaveRequestsPage() {
       render: (row) => {
         const val = row.values || row;
         return (
-          <span className="text-sm text-slate-700">
-            {val.start_date}
-            {val.end_date && val.end_date !== val.start_date ? ` to ${val.end_date}` : ""}
+          <span className="text-sm text-slate-700 whitespace-nowrap">
+            {formatDateRangeDDMMYYYY(val.start_date, val.end_date)}
           </span>
         );
       },
@@ -267,13 +287,21 @@ export default function LeaveRequestsPage() {
       render: (row) => {
         const val = row.values || row;
         return (
-          <div className="text-sm">
+          <div className="text-sm space-y-1">
             <span className="font-semibold text-slate-800">{val.days} Days</span>
-            {val.lwp_converted && Number(val.lwp_units) > 0 ? (
-              <span className="mt-0.5 block text-[11px] font-medium text-amber-700">
-                {val.paid_units} Paid + {val.lwp_units} LWP ({val.leave_unit || "days"})
-              </span>
-            ) : null}
+            {(val.is_unpaid_leave || (val.lwp_converted && Number(val.lwp_units) > 0)) && (
+              <LeavePayBadges
+                leaveType={val.leave_type}
+                paidUnits={val.paid_units}
+                lwpUnits={val.is_unpaid_leave ? val.days : val.lwp_units}
+                leaveUnit={val.leave_unit || "days"}
+                lwpSource={val.lwp_source}
+                notes={val.balance_breakdown_message}
+                isUnpaidLeave={val.is_unpaid_leave}
+                hideWhenPurePaid
+                centered
+              />
+            )}
             {val.sandwiched_days > 0 ? (
               <span className="block text-[11px] text-amber-600">
                 (Includes {val.sandwiched_days} sandwiched day)
@@ -365,17 +393,24 @@ export default function LeaveRequestsPage() {
       render: (row) => {
         const val = row.values || row;
         return (
-          <div className="text-sm">
-            <p className="text-slate-800 font-medium">
-              {val.start_date}
-              {val.end_date && val.end_date !== val.start_date ? ` to ${val.end_date}` : ""}
+          <div className="text-sm space-y-1">
+            <p className="text-slate-800 font-medium whitespace-nowrap">
+              {formatDateRangeDDMMYYYY(val.start_date, val.end_date)}
             </p>
             <p className="text-xs text-indigo-600 font-semibold">{val.days} Days</p>
-            {val.lwp_converted && Number(val.lwp_units) > 0 ? (
-              <p className="text-[11px] font-medium text-amber-700">
-                {val.paid_units} Paid + {val.lwp_units} LWP ({val.leave_unit || "days"})
-              </p>
-            ) : null}
+            {(val.is_unpaid_leave || (val.lwp_converted && Number(val.lwp_units) > 0)) && (
+              <LeavePayBadges
+                leaveType={val.leave_type}
+                paidUnits={val.paid_units}
+                lwpUnits={val.is_unpaid_leave ? val.days : val.lwp_units}
+                leaveUnit={val.leave_unit || "days"}
+                lwpSource={val.lwp_source}
+                notes={val.balance_breakdown_message}
+                isUnpaidLeave={val.is_unpaid_leave}
+                hideWhenPurePaid
+                centered
+              />
+            )}
           </div>
         );
       },
@@ -460,16 +495,21 @@ export default function LeaveRequestsPage() {
           </button>
         </nav>
 
-        <Button variant="primary" onClick={() => setApplyDialogOpen(true)}>
-          + Apply for Leave
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Link to="/leave/calendar">
+            <Button variant="secondary">Calendar &amp; Monthly Report</Button>
+          </Link>
+          <Button variant="primary" onClick={() => setApplyDialogOpen(true)}>
+            + Apply for Leave
+          </Button>
+        </div>
       </div>
 
       {busy ? (
         <LoadingState label="Loading leave requests..." />
       ) : activeTab === "my" ? (
         <div className="space-y-5">
-          {myBalances.length > 0 && (
+          {(myBalances.length > 0 || myLwp.totalCount > 0 || hasUnpaidType) && (
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
               {myBalances.map((bal) => {
                 const isUnlimited = bal.isUnlimited || Number(bal.allocatedQuota) === -1;
@@ -515,6 +555,41 @@ export default function LeaveRequestsPage() {
                   </div>
                 );
               })}
+
+              {(myLwp.totalCount > 0 || hasUnpaidType) && (
+                <button
+                  type="button"
+                  onClick={() => setLwpModalOpen(true)}
+                  className={`text-left rounded-lg border px-4 py-3 shadow-sm transition-colors ${
+                    Number(myLwp.totalDays) > 0
+                      ? "border-amber-300 bg-amber-50/70 hover:bg-amber-50"
+                      : "border-slate-200 bg-white hover:bg-slate-50"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-amber-900 truncate">
+                      LWP Taken ({currentYear})
+                    </span>
+                    <span className="text-[10px] uppercase tracking-wider text-amber-700">
+                      Unpaid
+                    </span>
+                  </div>
+                  <div className="mt-1 flex items-baseline justify-between gap-2">
+                    <span
+                      className={`text-xl font-bold ${
+                        Number(myLwp.totalDays) > 0 ? "text-rose-700" : "text-slate-600"
+                      }`}
+                    >
+                      {Number.isInteger(Number(myLwp.totalDays))
+                        ? myLwp.totalDays
+                        : Number(Number(myLwp.totalDays).toFixed(2))}
+                    </span>
+                    <span className="text-[11px] font-medium text-indigo-600">
+                      {myLwp.totalCount > 0 ? `${myLwp.totalCount} entry →` : "No LWP"}
+                    </span>
+                  </div>
+                </button>
+              )}
             </div>
           )}
 
@@ -553,8 +628,20 @@ export default function LeaveRequestsPage() {
           onSaved={() => {
             reloadMy();
             reloadMyBalances();
+            reloadMyLwp();
             reloadPending();
           }}
+        />
+      )}
+
+      {/* My LWP History Modal */}
+      {lwpModalOpen && (
+        <LwpHistoryModal
+          open={lwpModalOpen}
+          onClose={() => setLwpModalOpen(false)}
+          title={`My Leave Without Pay (LWP) History — ${currentYear}`}
+          subtitle="All approved Unpaid Leave & LWP overflow entries with exact dates."
+          records={myLwp.items || []}
         />
       )}
 
@@ -619,7 +706,7 @@ export default function LeaveRequestsPage() {
         <ConfirmDialog
           open={Boolean(cancelTarget)}
           title="Cancel Leave Request"
-          message={`Are you sure you want to cancel your leave request for ${cancelTarget.values?.start_date}?`}
+          message={`Are you sure you want to cancel your leave request for ${formatDateRangeDDMMYYYY(cancelTarget.values?.start_date, cancelTarget.values?.end_date)}?`}
           confirmLabel="Cancel Request"
           tone="danger"
           loading={actionPending}

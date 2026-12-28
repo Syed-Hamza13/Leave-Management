@@ -1,5 +1,6 @@
 import { db } from "../../config/database.js";
 import { badRequest, forbidden, notFound } from "../../lib/appError.js";
+import { formatDateDDMMYYYY } from "../../lib/dates.js";
 import { parseJsonColumn, stringifyJsonColumn } from "../../lib/jsonColumn.js";
 import { withTransaction } from "../../lib/transactions.js";
 import { recordAudit } from "../audit/audit.service.js";
@@ -15,8 +16,10 @@ import { findUserRowById, findProfileValuesByUserIds } from "../users/user.repos
 import {
   calculateLeaveDuration,
   checkNoticeRequirement,
+  getTodayDateKey,
   DEFAULT_CALCULATION_CONFIG,
 } from "./leave.calculator.js";
+import { getGeneralSettings } from "../settings/settings.service.js";
 import { findMatchingRule } from "./leave.ruleEvaluator.js";
 import {
   loadRoutingGraph,
@@ -31,8 +34,16 @@ import {
   checkLeaveBalance,
   deductLeaveBalance,
   getLeaveBalanceTableId,
+  recordLwpEntry,
 } from "./leave.balance.service.js";
-import { getMyLeaveBalances } from "./leave.allocation.service.js";
+import {
+  evaluateReasonRequirement,
+  getLeaveTypesCatalog,
+  getMyLeaveBalances,
+  listLwpRecords,
+  loadActiveUsersWithProfiles,
+  roundAmount,
+} from "./leave.allocation.service.js";
 import {
   findLeaveRules,
   saveLeaveRules as repoSaveLeaveRules,
@@ -191,6 +202,69 @@ export async function getMyLeaveBalancesForUser(
 }
 
 /**
+ * Checks whether the employee already has an active Approved or Pending Approval
+ * leave request (of any leave type) overlapping [startDate, endDate].
+ */
+async function findOverlappingLeaveRequest({ applicantId, startDate, endDate }) {
+  const reqStart = String(startDate || "").slice(0, 10);
+  const reqEnd = String(endDate || reqStart).slice(0, 10);
+  if (!reqStart || !reqEnd) {
+    return { hasOverlap: false, conflictingRequest: null, message: null };
+  }
+
+  const tableId = await getLeaveRequestsTableId();
+  const [rows] = await db.execute(
+    `
+      SELECT r.id, r.data
+      FROM table_records r
+      WHERE r.table_id = ?
+        AND r.status = 'active'
+        AND CAST(JSON_UNQUOTE(JSON_EXTRACT(r.data, '$.applicant')) AS UNSIGNED) = ?
+        AND JSON_UNQUOTE(JSON_EXTRACT(r.data, '$.status')) IN ('Approved', 'Pending Approval')
+        AND JSON_UNQUOTE(JSON_EXTRACT(r.data, '$.start_date')) <= ?
+        AND COALESCE(
+          NULLIF(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(r.data, '$.end_date')), 'null'), ''),
+          JSON_UNQUOTE(JSON_EXTRACT(r.data, '$.start_date'))
+        ) >= ?
+      ORDER BY r.id DESC
+      LIMIT 1
+    `,
+    [tableId, Number(applicantId), reqEnd, reqStart]
+  );
+
+  if (rows.length === 0) {
+    return { hasOverlap: false, conflictingRequest: null, message: null };
+  }
+
+  const v = parseJsonColumn(rows[0].data, {});
+  const exStart = String(v.start_date || "").slice(0, 10);
+  const exEnd = String(v.end_date || exStart).slice(0, 10);
+  const exStatus = v.status || "Pending Approval";
+  const exType = v.leave_type || "Leave";
+  const isRange = Boolean(exEnd && exEnd !== exStart);
+  const whenPhrase = isRange
+    ? `from ${formatDateDDMMYYYY(exStart)} to ${formatDateDDMMYYYY(exEnd)}`
+    : `on ${formatDateDDMMYYYY(exStart)}`;
+  const message =
+    exStatus === "Approved"
+      ? `You already have an Approved ${exType} ${whenPhrase}. Please choose different dates.`
+      : `You have already applied for ${exType} ${whenPhrase} (${exStatus}). Please choose different dates, or cancel your pending request first.`;
+
+  return {
+    hasOverlap: true,
+    conflictingRequest: {
+      id: Number(rows[0].id),
+      leaveType: exType,
+      status: exStatus,
+      startDate: exStart,
+      endDate: exEnd,
+      days: Number(v.days ?? 0) || 0,
+    },
+    message,
+  };
+}
+
+/**
  * Previews a leave request calculation and routing without persisting.
  */
 export async function previewLeaveRequest({
@@ -220,12 +294,6 @@ export async function previewLeaveRequest({
     holidays,
   });
 
-  const noticeInfo = checkNoticeRequirement({
-    startDate,
-    calculatedDays: durationInfo.calculatedDays,
-    isEmergency,
-  });
-
   const balanceInfo = await checkLeaveBalance({
     userId: applicantId,
     leaveType,
@@ -235,6 +303,26 @@ export async function previewLeaveRequest({
     startDate: durationInfo.startDate,
     endDate: durationInfo.endDate,
     breakdown: durationInfo.breakdown,
+  });
+
+  const [generalSettings, overlapInfo] = await Promise.all([
+    getGeneralSettings(),
+    findOverlappingLeaveRequest({
+      applicantId,
+      startDate: durationInfo.startDate,
+      endDate: durationInfo.endDate,
+    }),
+  ]);
+  const todayDateKey = getTodayDateKey(generalSettings?.timezone);
+
+  const noticeInfo = checkNoticeRequirement({
+    startDate,
+    endDate: durationInfo.endDate,
+    calculatedDays: durationInfo.calculatedDays,
+    isEmergency,
+    leaveType,
+    usagePolicy: balanceInfo?.usagePolicy || null,
+    todayDateKey,
   });
 
   const rules = await findLeaveRules();
@@ -280,6 +368,12 @@ export async function previewLeaveRequest({
       ])
     : [[], [], []];
 
+  const reasonRequirement = evaluateReasonRequirement({
+    usagePolicy: balanceInfo?.usagePolicy,
+    calculatedDays: durationInfo.calculatedDays,
+    leaveType,
+  });
+
   return {
     applicant: {
       id: applicant.id,
@@ -288,7 +382,9 @@ export async function previewLeaveRequest({
     },
     duration: durationInfo,
     notice: noticeInfo,
+    overlap: overlapInfo,
     balance: balanceInfo,
+    reasonRequirement,
     matchedRule: matchedRule ? { id: matchedRule.id, name: matchedRule.name } : null,
     approval: approverInfo,
     notifyUserIds,
@@ -327,6 +423,21 @@ export async function submitLeaveRequest({
     isEmergency,
   });
 
+  if (preview.notice?.isPastDate) {
+    throw badRequest(
+      preview.notice.message || "Leave cannot be applied for past dates.",
+      { code: "PAST_DATE_NOT_ALLOWED" }
+    );
+  }
+
+  if (preview.overlap?.hasOverlap) {
+    throw badRequest(
+      preview.overlap.message ||
+        "You already have an active leave request on overlapping dates.",
+      { code: "OVERLAPPING_LEAVE_DATES" }
+    );
+  }
+
   if (preview.balance?.isEligible === false) {
     throw badRequest(preview.balance.message || `You are not eligible to apply for ${leaveType}.`, {
       code: "LEAVE_NOT_ELIGIBLE",
@@ -337,6 +448,20 @@ export async function submitLeaveRequest({
     throw badRequest(preview.balance.message || `Insufficient ${leaveType} balance.`, {
       code: "INSUFFICIENT_LEAVE_BALANCE",
     });
+  }
+
+  if (preview.reasonRequirement?.required && !String(reason || "").trim()) {
+    throw badRequest(
+      preview.reasonRequirement.message || "Please provide a reason for your leave application.",
+      { code: "REASON_REQUIRED" }
+    );
+  }
+
+  if (preview.notice?.isBlocked) {
+    throw badRequest(
+      preview.notice.message || "This leave requires applying earlier in advance.",
+      { code: "NOTICE_PERIOD_NOT_MET" }
+    );
   }
 
   const tableId = await getLeaveRequestsTableId();
@@ -375,6 +500,8 @@ export async function submitLeaveRequest({
     paid_days: preview.balance?.paidDays ?? preview.duration.calculatedDays,
     lwp_days: preview.balance?.lwpDays ?? 0,
     lwp_converted: Boolean(preview.balance?.hasLwpOverflow),
+    is_unpaid_leave: Boolean(preview.balance?.isUnpaidLeave),
+    lwp_source: preview.balance?.lwpSource || null,
     leave_unit: preview.balance?.leaveUnit || "days",
     monthly_paid_breakdown: preview.balance?.monthlyBreakdown || null,
     balance_breakdown_message: preview.balance?.message || null,
@@ -385,8 +512,8 @@ export async function submitLeaveRequest({
   const templateVars = {
     applicant: preview.applicant?.fullName || `User #${applicantId}`,
     leaveType,
-    startDate: preview.duration.startDate,
-    endDate: preview.duration.endDate,
+    startDate: formatDateDDMMYYYY(preview.duration.startDate),
+    endDate: formatDateDDMMYYYY(preview.duration.endDate),
     days: preview.duration.calculatedDays,
     status: initialStatus,
     reason: reason || "—",
@@ -406,7 +533,7 @@ export async function submitLeaveRequest({
 
     const insertId = result.insertId;
 
-    // If auto-approved (e.g. Short Leave), deduct only paid units right away
+    // If auto-approved, deduct paid units and record LWP entry (if any)
     if (initialStatus === "Approved") {
       await deductLeaveBalance(conn, {
         userId: applicantId,
@@ -417,6 +544,29 @@ export async function submitLeaveRequest({
         year: Number(String(preview.duration.startDate || "").slice(0, 4)) || null,
         actorUserId: actorUserId ?? applicantId,
       });
+
+      if (
+        Number(recordValues.lwp_units) > 0 ||
+        Number(recordValues.lwp_days) > 0 ||
+        recordValues.is_unpaid_leave
+      ) {
+        await recordLwpEntry(conn, {
+          userId: applicantId,
+          leaveRequestId: insertId,
+          leaveType,
+          startDate: preview.duration.startDate,
+          endDate: preview.duration.endDate,
+          leaveUnit: recordValues.leave_unit,
+          lwpDays: recordValues.lwp_days,
+          lwpUnits: recordValues.lwp_units,
+          lwpSource: recordValues.lwp_source || (recordValues.is_unpaid_leave ? "direct_lwp" : "balance_exhausted"),
+          reason,
+          notes: recordValues.balance_breakdown_message,
+          approvedBy: actorUserId ?? applicantId,
+          approvedAt: new Date(),
+          actorUserId: actorUserId ?? applicantId,
+        });
+      }
 
       const autoApproveCcUsers = Array.from(
         new Set([...(preview.notifyOnApprovalUserIds || []), ...(preview.notifyOnRequestUserIds || [])])
@@ -711,8 +861,8 @@ export async function approveLeaveRequest({ requestId, remarks = "", actorUserId
           const nextStepVars = {
             applicant: applicantName,
             leaveType: values.leave_type,
-            startDate: values.start_date,
-            endDate: values.end_date,
+            startDate: formatDateDDMMYYYY(values.start_date),
+            endDate: formatDateDDMMYYYY(values.end_date),
             days: values.days,
             status: "Pending Approval",
             reason: values.reason || "—",
@@ -857,8 +1007,8 @@ export async function approveLeaveRequest({ requestId, remarks = "", actorUserId
   const approvalVars = {
     applicant: applicantName,
     leaveType: values.leave_type,
-    startDate: values.start_date,
-    endDate: values.end_date,
+    startDate: formatDateDDMMYYYY(values.start_date),
+    endDate: formatDateDDMMYYYY(values.end_date),
     days: values.days,
     status: "Approved",
     reason: values.reason || "—",
@@ -885,6 +1035,31 @@ export async function approveLeaveRequest({ requestId, remarks = "", actorUserId
       year: Number(String(values.start_date || "").slice(0, 4)) || null,
       actorUserId,
     });
+
+    if (
+      Number(updatedValues.lwp_units) > 0 ||
+      Number(updatedValues.lwp_days) > 0 ||
+      updatedValues.is_unpaid_leave
+    ) {
+      await recordLwpEntry(conn, {
+        userId: Number(values.applicant),
+        leaveRequestId: requestId,
+        leaveType: values.leave_type,
+        startDate: values.start_date,
+        endDate: values.end_date,
+        leaveUnit: updatedValues.leave_unit || "days",
+        lwpDays: updatedValues.lwp_days ?? updatedValues.days,
+        lwpUnits: updatedValues.lwp_units ?? updatedValues.lwp_days ?? updatedValues.days,
+        lwpSource:
+          updatedValues.lwp_source ||
+          (updatedValues.is_unpaid_leave ? "direct_lwp" : "balance_exhausted"),
+        reason: values.reason || null,
+        notes: updatedValues.balance_breakdown_message || null,
+        approvedBy: actorUserId,
+        approvedAt: updatedValues.approved_at,
+        actorUserId,
+      });
+    }
 
     if (ccOnApprovalUserIds.length > 0) {
       const titleTpl = leaveSettings.ccApprovalTitleTemplate || DEFAULT_LEAVE_SETTINGS.ccApprovalTitleTemplate;
@@ -1575,5 +1750,469 @@ export async function saveHolidays(holidays, actorUserId) {
     });
   });
   return holidays;
+}
+
+/**
+ * Builds a complete monthly leave calendar & breakdown report for either a single user
+ * or all active employees (when caller has team/admin view permissions).
+ */
+export async function getMonthlyCalendarReport({
+  year = new Date().getFullYear(),
+  month = new Date().getMonth() + 1,
+  userId = null,
+  canViewAll = false,
+  actorUserId = null,
+} = {}) {
+  const targetYear = Math.max(2020, Math.min(2100, Number(year) || new Date().getFullYear()));
+  const targetMonth = Math.max(1, Math.min(12, Number(month) || new Date().getMonth() + 1));
+  const monthStr = String(targetMonth).padStart(2, "0");
+  const monthKey = `${targetYear}-${monthStr}`;
+  const daysInMonth = new Date(targetYear, targetMonth, 0).getDate();
+  const monthStartStr = `${monthKey}-01`;
+  const monthEndStr = `${monthKey}-${String(daysInMonth).padStart(2, "0")}`;
+
+  const effectiveUserId = canViewAll
+    ? userId !== null && userId !== undefined && Number(userId) > 0
+      ? Number(userId)
+      : null
+    : Number(actorUserId);
+
+  const [tableId, holidays, catalog, lwpData, activeUsers] = await Promise.all([
+    getLeaveRequestsTableId(),
+    repoFindHolidays(),
+    getLeaveTypesCatalog(),
+    listLwpRecords({
+      year: targetYear,
+      userId: effectiveUserId,
+    }),
+    canViewAll ? loadActiveUsersWithProfiles() : Promise.resolve([]),
+  ]);
+
+  const userDirectory = new Map();
+  for (const u of activeUsers) {
+    userDirectory.set(Number(u.id), {
+      id: Number(u.id),
+      fullName: u.fullName || u.email || `User #${u.id}`,
+      email: u.email || "",
+    });
+  }
+  if (effectiveUserId && !userDirectory.has(effectiveUserId)) {
+    const nameMap = await loadUserDisplayNameMap([effectiveUserId]);
+    userDirectory.set(effectiveUserId, {
+      id: effectiveUserId,
+      fullName: nameMap.get(effectiveUserId) || `User #${effectiveUserId}`,
+      email: "",
+    });
+  }
+
+  const catalogByType = new Map(
+    catalog.map((lt) => [String(lt.leaveType || "").trim().toLowerCase(), lt])
+  );
+
+  const lwpRecordByReqId = new Map(
+    (lwpData.items || []).map((rec) => [Number(rec.leaveRequestId), rec])
+  );
+
+  const monthConditions = [
+    `r.table_id = ?`,
+    `r.status = 'active'`,
+    `JSON_UNQUOTE(JSON_EXTRACT(r.data, '$.status')) IN ('Approved', 'Pending Approval')`,
+    `JSON_UNQUOTE(JSON_EXTRACT(r.data, '$.start_date')) <= ?`,
+    `COALESCE(NULLIF(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(r.data, '$.end_date')), 'null'), ''), JSON_UNQUOTE(JSON_EXTRACT(r.data, '$.start_date'))) >= ?`,
+  ];
+  const monthParams = [tableId, monthEndStr, monthStartStr];
+
+  if (effectiveUserId) {
+    monthConditions.push(
+      `CAST(JSON_UNQUOTE(JSON_EXTRACT(r.data, '$.applicant')) AS UNSIGNED) = ?`
+    );
+    monthParams.push(effectiveUserId);
+  }
+
+  const [reqRows] = await db.execute(
+    `
+      SELECT
+        r.id,
+        r.data,
+        r.created_at,
+        u.first_name,
+        u.last_name,
+        u.email
+      FROM table_records r
+      LEFT JOIN users u ON u.id = CAST(JSON_UNQUOTE(JSON_EXTRACT(r.data, '$.applicant')) AS UNSIGNED)
+      WHERE ${monthConditions.join(" AND ")}
+      ORDER BY JSON_UNQUOTE(JSON_EXTRACT(r.data, '$.start_date')) ASC, r.id ASC
+    `,
+    monthParams
+  );
+
+  const holidayMap = new Map();
+  const monthHolidays = [];
+  for (const h of holidays || []) {
+    const hDate = typeof h === "string" ? h : h?.date;
+    if (!hDate) continue;
+    const hName = typeof h === "string" ? "Holiday" : h?.name || h?.title || "Holiday";
+    holidayMap.set(hDate, hName);
+    if (String(hDate).startsWith(monthKey)) {
+      monthHolidays.push({ date: hDate, name: hName });
+    }
+  }
+  monthHolidays.sort((a, b) => a.date.localeCompare(b.date));
+
+  const offDaySet = new Set(DEFAULT_CALCULATION_CONFIG.weeklyOffDays || [0]);
+  const dayEventsMap = new Map();
+  for (let d = 1; d <= daysInMonth; d += 1) {
+    const dateKey = `${monthKey}-${String(d).padStart(2, "0")}`;
+    dayEventsMap.set(dateKey, []);
+  }
+
+  const typeSummaryMap = new Map();
+  const userSummaryMap = new Map();
+  const monthRequests = [];
+
+  let approvedRequests = 0;
+  let pendingRequests = 0;
+  let totalLeaveDaysInMonth = 0;
+  let totalPaidDaysInMonth = 0;
+  let totalLwpDaysInMonth = 0;
+  let totalPendingDaysInMonth = 0;
+
+  for (const row of reqRows) {
+    const v = parseJsonColumn(row.data, {});
+    const reqId = Number(row.id);
+    const applicantId = Number(v.applicant);
+    const status = String(v.status || "Pending Approval");
+    const isApproved = status === "Approved";
+    const leaveType = String(v.leave_type || "Leave").trim();
+    const ltMeta = catalogByType.get(leaveType.toLowerCase());
+    const leaveUnit = v.leave_unit || ltMeta?.leaveUnit || "days";
+    const isUnpaidType = Boolean(v.is_unpaid_leave) || ltMeta?.payType === "unpaid";
+    const payType = isUnpaidType ? "unpaid" : "paid";
+    const lwpRec = lwpRecordByReqId.get(reqId);
+
+    const userName =
+      [row.first_name, row.last_name].filter(Boolean).join(" ").trim() ||
+      row.email ||
+      userDirectory.get(applicantId)?.fullName ||
+      `User #${applicantId}`;
+    const userEmail = row.email || userDirectory.get(applicantId)?.email || "";
+
+    const startDate = String(v.start_date || "").slice(0, 10);
+    const endDate = String(v.end_date || startDate).slice(0, 10);
+    if (!startDate) continue;
+
+    const isShortLeave =
+      v.session === "short_leave" || String(leaveUnit).toLowerCase() === "hours";
+
+    let calcBreakdown = [];
+    let totalCalculatedDays = Number(v.days ?? 0) || 0;
+    try {
+      const calc = calculateLeaveDuration({
+        startDate,
+        endDate,
+        session: v.session || (isShortLeave ? "short_leave" : "full_day"),
+        leaveType,
+        holidays,
+      });
+      calcBreakdown = calc.breakdown || [];
+      if (!totalCalculatedDays) {
+        totalCalculatedDays = calc.calculatedDays || 0;
+      }
+    } catch {
+      calcBreakdown = [];
+    }
+
+    const allCountedDates = calcBreakdown
+      .filter((b) => b.isCounted)
+      .map((b) => b.date);
+    if (allCountedDates.length === 0) {
+      // Fallback single-day date if holiday/sunday edge case
+      if (startDate.startsWith(monthKey)) {
+        allCountedDates.push(startDate);
+      }
+    }
+
+    const monthCountedDates = allCountedDates.filter((d) => String(d).startsWith(monthKey));
+    const totalCountedCount = Math.max(1, allCountedDates.length);
+    const monthRatio = monthCountedDates.length / totalCountedCount;
+
+    const totalPaidDaysReq = isUnpaidType
+      ? 0
+      : v.paid_days !== undefined && v.paid_days !== null
+        ? Number(v.paid_days) || 0
+        : Math.max(0, roundAmount(totalCalculatedDays - (Number(v.lwp_days ?? 0) || 0)));
+    const totalLwpDaysReq = lwpRec
+      ? Number(lwpRec.lwpDays) || 0
+      : isUnpaidType
+        ? totalCalculatedDays
+        : Number(v.lwp_days ?? 0) || 0;
+
+    const totalPaidUnitsReq = isUnpaidType
+      ? 0
+      : v.paid_units !== undefined && v.paid_units !== null
+        ? Number(v.paid_units) || 0
+        : totalPaidDaysReq;
+    const totalLwpUnitsReq = lwpRec
+      ? Number(lwpRec.lwpUnits) || 0
+      : isUnpaidType
+        ? Number(v.lwp_units ?? totalCalculatedDays) || 0
+        : Number(v.lwp_units ?? totalLwpDaysReq) || 0;
+
+    const daysInThisMonth =
+      isShortLeave || v.session === "first_half" || v.session === "second_half"
+        ? String(startDate).startsWith(monthKey)
+          ? totalCalculatedDays
+          : 0
+        : monthCountedDates.length === allCountedDates.length
+          ? totalCalculatedDays
+          : roundAmount(totalCalculatedDays * monthRatio);
+
+    const unitsTotalReq = roundAmount(totalPaidUnitsReq + totalLwpUnitsReq) || daysInThisMonth;
+
+    let paidUnitsInMonth = 0;
+    if (!isUnpaidType) {
+      if (v.monthly_paid_breakdown && v.monthly_paid_breakdown[monthKey] !== undefined) {
+        paidUnitsInMonth = Number(v.monthly_paid_breakdown[monthKey]) || 0;
+      } else {
+        paidUnitsInMonth = roundAmount(totalPaidUnitsReq * monthRatio);
+      }
+    }
+
+    const paidDaysInMonth = isUnpaidType
+      ? 0
+      : monthCountedDates.length === allCountedDates.length
+        ? totalPaidDaysReq
+        : roundAmount(totalPaidDaysReq * monthRatio);
+
+    const lwpDaysInMonth =
+      monthCountedDates.length === allCountedDates.length
+        ? totalLwpDaysReq
+        : roundAmount(totalLwpDaysReq * monthRatio);
+
+    const lwpUnitsInMonth =
+      monthCountedDates.length === allCountedDates.length
+        ? totalLwpUnitsReq
+        : roundAmount(totalLwpUnitsReq * monthRatio);
+
+    const lwpSource =
+      lwpRec?.lwpSource ||
+      v.lwp_source ||
+      (isUnpaidType ? "direct_lwp" : totalLwpUnitsReq > 0 ? "balance_exhausted" : null);
+
+    if (isApproved) {
+      approvedRequests += 1;
+      totalLeaveDaysInMonth = roundAmount(totalLeaveDaysInMonth + daysInThisMonth);
+      totalPaidDaysInMonth = roundAmount(totalPaidDaysInMonth + paidDaysInMonth);
+      totalLwpDaysInMonth = roundAmount(totalLwpDaysInMonth + lwpDaysInMonth);
+    } else {
+      pendingRequests += 1;
+      totalPendingDaysInMonth = roundAmount(totalPendingDaysInMonth + daysInThisMonth);
+    }
+
+    // Tag each counted calendar date with Paid vs LWP role
+    const paidDayQuotaCount =
+      totalPaidDaysReq <= 0
+        ? 0
+        : totalLwpDaysReq <= 0
+          ? allCountedDates.length
+          : Math.min(allCountedDates.length, Math.round(totalPaidDaysReq));
+
+    allCountedDates.forEach((dateKey, idx) => {
+      if (!dayEventsMap.has(dateKey)) return;
+      let dayPayRole = "paid";
+      if (isUnpaidType || totalLwpDaysReq > 0) {
+        if (totalPaidDaysReq <= 0) {
+          dayPayRole = "lwp";
+        } else if (idx >= paidDayQuotaCount) {
+          dayPayRole = "lwp";
+        } else if (totalPaidDaysReq % 1 !== 0 && idx === paidDayQuotaCount - 1) {
+          dayPayRole = "mixed";
+        }
+      }
+
+      dayEventsMap.get(dateKey).push({
+        requestId: reqId,
+        userId: applicantId,
+        userName,
+        userEmail,
+        leaveType,
+        payType,
+        status,
+        startDate,
+        endDate,
+        totalDays: totalCalculatedDays,
+        leaveUnit,
+        session: v.session || "full_day",
+        isShortLeave,
+        paidUnits: totalPaidUnitsReq,
+        lwpUnits: totalLwpUnitsReq,
+        paidDays: totalPaidDaysReq,
+        lwpDays: totalLwpDaysReq,
+        lwpSource,
+        dayPayRole,
+        reason: v.reason || "",
+        approverRemarks: v.approver_remarks || "",
+      });
+    });
+
+    // Aggregate by Leave Type for this month
+    const typeKey = leaveType.toLowerCase();
+    if (!typeSummaryMap.has(typeKey)) {
+      typeSummaryMap.set(typeKey, {
+        leaveType,
+        payType,
+        leaveUnit,
+        approvedUnits: 0,
+        paidUnits: 0,
+        lwpUnits: 0,
+        pendingUnits: 0,
+        daysInMonth: 0,
+        requestCount: 0,
+      });
+    }
+    const ts = typeSummaryMap.get(typeKey);
+    ts.requestCount += 1;
+    if (isApproved) {
+      const monthUnits = roundAmount(paidUnitsInMonth + lwpUnitsInMonth) || roundAmount(unitsTotalReq * monthRatio);
+      ts.approvedUnits = roundAmount(ts.approvedUnits + monthUnits);
+      ts.paidUnits = roundAmount(ts.paidUnits + paidUnitsInMonth);
+      ts.lwpUnits = roundAmount(ts.lwpUnits + lwpUnitsInMonth);
+      ts.daysInMonth = roundAmount(ts.daysInMonth + daysInThisMonth);
+    } else {
+      const pendingUnitsMonth = roundAmount(unitsTotalReq * monthRatio) || daysInThisMonth;
+      ts.pendingUnits = roundAmount(ts.pendingUnits + pendingUnitsMonth);
+    }
+
+    // Aggregate by User for this month
+    if (!userSummaryMap.has(applicantId)) {
+      userSummaryMap.set(applicantId, {
+        userId: applicantId,
+        userName,
+        userEmail,
+        totalLeaveDays: 0,
+        paidDays: 0,
+        lwpDays: 0,
+        pendingDays: 0,
+        requestCount: 0,
+        _typeMap: new Map(),
+      });
+    }
+    const us = userSummaryMap.get(applicantId);
+    us.requestCount += 1;
+    if (isApproved) {
+      us.totalLeaveDays = roundAmount(us.totalLeaveDays + daysInThisMonth);
+      us.paidDays = roundAmount(us.paidDays + paidDaysInMonth);
+      us.lwpDays = roundAmount(us.lwpDays + lwpDaysInMonth);
+    } else {
+      us.pendingDays = roundAmount(us.pendingDays + daysInThisMonth);
+    }
+    if (!us._typeMap.has(typeKey)) {
+      us._typeMap.set(typeKey, {
+        leaveType,
+        payType,
+        leaveUnit,
+        units: 0,
+        paidUnits: 0,
+        lwpUnits: 0,
+        pendingUnits: 0,
+      });
+    }
+    const uts = us._typeMap.get(typeKey);
+    if (isApproved) {
+      const monthUnits = roundAmount(paidUnitsInMonth + lwpUnitsInMonth) || roundAmount(unitsTotalReq * monthRatio);
+      uts.units = roundAmount(uts.units + monthUnits);
+      uts.paidUnits = roundAmount(uts.paidUnits + paidUnitsInMonth);
+      uts.lwpUnits = roundAmount(uts.lwpUnits + lwpUnitsInMonth);
+    } else {
+      uts.pendingUnits = roundAmount(uts.pendingUnits + (roundAmount(unitsTotalReq * monthRatio) || daysInThisMonth));
+    }
+
+    monthRequests.push({
+      id: reqId,
+      userId: applicantId,
+      userName,
+      userEmail,
+      leaveType,
+      payType,
+      leaveUnit,
+      session: v.session || "full_day",
+      isShortLeave,
+      status,
+      startDate,
+      endDate,
+      totalDays: totalCalculatedDays,
+      daysInMonth: daysInThisMonth,
+      paidUnits: totalPaidUnitsReq,
+      lwpUnits: totalLwpUnitsReq,
+      paidDaysInMonth,
+      lwpDaysInMonth,
+      lwpSource,
+      reason: v.reason || "",
+      approverRemarks: v.approver_remarks || "",
+      createdAt: row.created_at,
+    });
+  }
+
+  const calendarDays = [];
+  for (let d = 1; d <= daysInMonth; d += 1) {
+    const dateKey = `${monthKey}-${String(d).padStart(2, "0")}`;
+    const dt = new Date(targetYear, targetMonth - 1, d);
+    const dayOfWeek = dt.getDay();
+    const isWeeklyOff = offDaySet.has(dayOfWeek);
+    const holidayName = holidayMap.get(dateKey) || null;
+    calendarDays.push({
+      day: d,
+      date: dateKey,
+      dayOfWeek,
+      isWeeklyOff,
+      isHoliday: Boolean(holidayName),
+      holidayName,
+      events: dayEventsMap.get(dateKey) || [],
+    });
+  }
+
+  const byUser = [...userSummaryMap.values()]
+    .map((u) => {
+      const leaveTypesBreakdown = [...u._typeMap.values()];
+      return {
+        userId: u.userId,
+        userName: u.userName,
+        userEmail: u.userEmail,
+        totalLeaveDays: u.totalLeaveDays,
+        paidDays: u.paidDays,
+        lwpDays: u.lwpDays,
+        pendingDays: u.pendingDays,
+        requestCount: u.requestCount,
+        leaveTypesBreakdown,
+      };
+    })
+    .sort((a, b) => a.userName.localeCompare(b.userName));
+
+  return {
+    year: targetYear,
+    month: targetMonth,
+    monthKey,
+    daysInMonth,
+    monthStartStr,
+    monthEndStr,
+    canViewAll: Boolean(canViewAll),
+    selectedUserId: effectiveUserId,
+    users: canViewAll ? [...userDirectory.values()] : [],
+    holidays: monthHolidays,
+    summary: {
+      totalRequests: monthRequests.length,
+      approvedRequests,
+      pendingRequests,
+      totalLeaveDaysInMonth,
+      paidDaysInMonth: totalPaidDaysInMonth,
+      lwpDaysInMonth: totalLwpDaysInMonth,
+      pendingDaysInMonth: totalPendingDaysInMonth,
+      uniqueUsersOnLeave: byUser.length,
+    },
+    byLeaveType: [...typeSummaryMap.values()],
+    byUser,
+    calendarDays,
+    requests: monthRequests,
+  };
 }
 

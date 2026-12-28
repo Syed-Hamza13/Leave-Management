@@ -149,45 +149,153 @@ export function calculateLeaveDuration({
   };
 }
 
+function parseLocalCalendarDate(dateInput) {
+  if (typeof dateInput === "string") {
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(dateInput.trim());
+    if (m) {
+      return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+    }
+  }
+  const d = new Date(dateInput);
+  d.setHours(0, 0, 0, 0);
+  return d;
+}
+
 /**
- * Validates notice period requirements
+ * Returns today's YYYY-MM-DD calendar key in the configured platform timezone.
  */
-export function checkNoticeRequirement({ startDate, calculatedDays, isEmergency, config = {} }) {
+export function getTodayDateKey(timeZone = "Asia/Kolkata") {
+  try {
+    return new Intl.DateTimeFormat("en-CA", {
+      timeZone: timeZone || "Asia/Kolkata",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(new Date());
+  } catch {
+    return formatDateKey(new Date());
+  }
+}
+
+/**
+ * Validates advance notice period requirements using per-leave-type usage policy when present.
+ */
+export function checkNoticeRequirement({
+  startDate,
+  endDate = null,
+  calculatedDays,
+  isEmergency = false,
+  leaveType = "",
+  usagePolicy = null,
+  todayDateKey = null,
+  config = {},
+}) {
   const cfg = { ...DEFAULT_CALCULATION_CONFIG, ...config };
-  if (isEmergency) {
+  const todayKey = todayDateKey || formatDateKey(new Date());
+  const today = parseLocalCalendarDate(todayKey);
+  const start = parseLocalCalendarDate(startDate);
+  const end = endDate ? parseLocalCalendarDate(endDate) : start;
+  const diffTime = start.getTime() - today.getTime();
+  const actualDays = Math.round(diffTime / (1000 * 60 * 60 * 24));
+
+  if (start < today || end < today) {
     return {
-      isValid: true,
+      isValid: false,
+      isBlocked: true,
+      isPastDate: true,
+      enforcement: "block",
       requiredDays: 0,
-      actualDays: 0,
-      isEmergency: true,
-      message: "Emergency leave - same day or 24-hour approval applicable.",
+      actualDays,
+      isEmergency: Boolean(isEmergency),
+      message: "Past dates are not allowed. Start and end date must be today or later.",
     };
   }
 
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
+  if (isEmergency) {
+    return {
+      isValid: true,
+      isBlocked: false,
+      enforcement: "none",
+      requiredDays: 0,
+      actualDays: Math.max(0, actualDays),
+      isEmergency: true,
+      message: "Emergency leave exception applied.",
+    };
+  }
 
-  const start = new Date(startDate);
-  start.setHours(0, 0, 0, 0);
+  const noticeMode = usagePolicy?.noticeMode || "by_duration";
+  if (noticeMode === "none") {
+    return {
+      isValid: true,
+      isBlocked: false,
+      enforcement: "none",
+      requiredDays: 0,
+      actualDays: Math.max(0, actualDays),
+      isEmergency: false,
+      message: "No advance notice required.",
+    };
+  }
 
-  const diffTime = start.getTime() - today.getTime();
-  const actualDays = Math.floor(diffTime / (1000 * 60 * 60 * 24));
-
-  const requiredDays =
-    calculatedDays > (cfg.longLeaveThresholdDays || 6)
-      ? cfg.defaultNoticeDaysLong || 7
-      : cfg.defaultNoticeDaysNormal || 2;
+  let requiredDays = 0;
+  if (noticeMode === "fixed") {
+    requiredDays = Math.max(
+      0,
+      Number(usagePolicy?.noticeDaysNormal ?? cfg.defaultNoticeDaysNormal ?? 2) || 0
+    );
+  } else {
+    const threshold = Math.max(
+      0,
+      Number(usagePolicy?.noticeThresholdDays ?? cfg.longLeaveThresholdDays ?? 6) || 0
+    );
+    const shortNotice = Math.max(
+      0,
+      Number(usagePolicy?.noticeDaysNormal ?? cfg.defaultNoticeDaysNormal ?? 2) || 0
+    );
+    const longNotice = Math.max(
+      0,
+      Number(usagePolicy?.noticeDaysLong ?? cfg.defaultNoticeDaysLong ?? 7) || 0
+    );
+    requiredDays = calculatedDays > threshold ? longNotice : shortNotice;
+  }
 
   const isValid = actualDays >= requiredDays;
+  const enforcement = usagePolicy?.noticeAction === "block" ? "block" : "warn";
+  const isBlocked = !isValid && enforcement === "block";
+
+  if (isValid) {
+    return {
+      isValid: true,
+      isBlocked: false,
+      enforcement,
+      requiredDays,
+      actualDays: Math.max(0, actualDays),
+      isEmergency: false,
+      message: `Advance notice met (${requiredDays} day(s) required).`,
+    };
+  }
+
+  const customTemplate =
+    usagePolicy?.noticeMessageTemplate && String(usagePolicy.noticeMessageTemplate).trim();
+  const defaultTemplate =
+    requiredDays === 1
+      ? "Please apply at least 1 day in advance."
+      : "Advance notice required: Please apply at least {requiredDays} day(s) in advance.";
+
+  const template = customTemplate || defaultTemplate;
+  const message = template
+    .replace(/\{requiredDays\}/gi, String(requiredDays))
+    .replace(/\{actualDays\}/gi, String(Math.max(0, actualDays)))
+    .replace(/\{days\}/gi, String(calculatedDays ?? 0))
+    .replace(/\{leaveType\}/gi, String(leaveType || "Leave"));
 
   return {
-    isValid,
+    isValid: false,
+    isBlocked,
+    enforcement,
     requiredDays,
     actualDays: Math.max(0, actualDays),
     isEmergency: false,
-    message: isValid
-      ? `Notice requirement met (${actualDays} days in advance, required ${requiredDays} days).`
-      : `Application submitted ${actualDays} day(s) in advance; policy requires at least ${requiredDays} days advance notice. Without approval, this will be treated as LWP.`,
+    message,
   };
 }
 

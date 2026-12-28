@@ -8,6 +8,7 @@ import TextInput from "../../components/ui/TextInput.jsx";
 import { LoadingState } from "../../components/ui/LoadingState.jsx";
 
 import useAsyncData from "../../hooks/useAsyncData.js";
+import { formatDateTimeDDMMYYYY } from "../../lib/dates.js";
 import { audit as auditApi } from "../../services/resources.js";
 
 const PAGE_SIZE = 25;
@@ -22,9 +23,7 @@ const EMPTY_FILTERS = {
 };
 
 function formatMoment(value) {
-  if (!value) return "—";
-
-  return String(value).slice(0, 19).replace("T", " ");
+  return formatDateTimeDDMMYYYY(value);
 }
 
 function summarize(summary) {
@@ -72,8 +71,8 @@ export default function AuditPage() {
     () => [
       {
         key: "createdAt",
-        header: "When (UTC)",
-        width: "10rem",
+        header: "When",
+        width: "11rem",
         render: (row) => (
           <span className="whitespace-nowrap text-ink-soft">{formatMoment(row.createdAt)}</span>
         ),

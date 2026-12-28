@@ -18,6 +18,7 @@ export const NAV_GROUPS = [
     label: "Leave Management",
     items: [
       { to: "/leave/requests", label: "Leave Requests", permission: PERMISSIONS.RECORDS_VIEW },
+      { to: "/leave/calendar", label: "Leave Calendar & Report", permission: PERMISSIONS.RECORDS_VIEW },
       { to: "/leave/balances", label: "Leave Balance & Types", permission: PERMISSIONS.RECORDS_VIEW },
       { to: "/leave/allocations", label: "Leave Allocation", permission: PERMISSIONS.RECORDS_VIEW },
       { to: "/leave/rules", label: "Leave Rules", permission: PERMISSIONS.RECORDS_VIEW },

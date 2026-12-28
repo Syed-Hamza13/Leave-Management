@@ -13,6 +13,7 @@ import { useToast } from "../../components/ui/ToastContext.js";
 import useAsyncData from "../../hooks/useAsyncData.js";
 import useColumnPreferences from "../../hooks/useColumnPreferences.js";
 import useMutation from "../../hooks/useMutation.js";
+import { formatDateDDMMYYYY } from "../../lib/dates.js";
 import { PERMISSIONS } from "../../lib/permissions.js";
 import { errorMessage } from "../../services/errors.js";
 import {
@@ -34,9 +35,7 @@ import UserFieldsDialog from "./UserFieldsDialog.jsx";
 const PAGE_SIZE = 25;
 
 function formatDate(value) {
-  if (!value) return "—";
-
-  return String(value).slice(0, 10);
+  return formatDateDDMMYYYY(value);
 }
 
 export default function UsersPage() {

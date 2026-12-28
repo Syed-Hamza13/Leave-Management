@@ -181,10 +181,19 @@ export default function LeaveSectionPage({
               String(raw).trim() === "" ||
               (Array.isArray(raw) && raw.length === 0);
 
+            const isUnlimitedBalance =
+              sectionKey === "leave-balance" &&
+              column.key === "balance" &&
+              Number(raw) === -1;
+
             return (
               <span className={isPrimary ? "font-medium text-ink" : "text-ink-soft"}>
                 {isEmpty ? (
                   <span className="text-ink-muted">—</span>
+                ) : isUnlimitedBalance ? (
+                  <Badge tone="info" size="sm">
+                    Unlimited
+                  </Badge>
                 ) : (
                   <RecordCellValue
                     value={raw}
@@ -210,7 +219,7 @@ export default function LeaveSectionPage({
     });
 
     return map;
-  }, [tableColumns, getDataType, optionsFor]);
+  }, [sectionKey, tableColumns, getDataType, optionsFor]);
 
   const displayedColumns = useMemo(() => {
     return orderedColumns

@@ -223,6 +223,9 @@ export const leave = {
   saveSettings: (payload) => post("/leave/settings", payload),
 
   myBalances: (params) => api(`/leave/my-balances${toQuery(params)}`),
+  myLwp: (params) => api(`/leave/my-lwp${toQuery(params)}`),
+  getLwpRecords: (params) => api(`/leave/lwp-records${toQuery(params)}`),
+  getCalendarReport: (params) => api(`/leave/calendar-report${toQuery(params)}`),
   getAllocations: (params) => api(`/leave/allocations${toQuery(params)}`),
   initializeBalances: (payload) => post("/leave/allocations/initialize", payload),
   adjustBalance: (payload) => post("/leave/allocations/adjust", payload),

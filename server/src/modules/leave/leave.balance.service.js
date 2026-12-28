@@ -280,6 +280,30 @@ export async function checkLeaveBalance({
   const leaveUnit = alloc?.leave_unit || lt?.leaveUnit || "days";
   const deductionAmount = computeUnitDeduction({ leaveUnit, days, session });
   const unitLabel = formatUnitLabel(leaveUnit);
+  const isUnpaidLeave = lt?.payType === "unpaid" || usagePolicy?.payType === "unpaid";
+
+  if (isUnpaidLeave) {
+    const unpaidDays = Number(days) || 0;
+    return {
+      hasBalance: true,
+      isEligible: true,
+      isUnlimited: true,
+      isUnpaidLeave: true,
+      lwpSource: "direct_lwp",
+      availableDays: null,
+      deductionAmount,
+      paidUnits: 0,
+      lwpUnits: deductionAmount,
+      paidDays: 0,
+      lwpDays: unpaidDays,
+      hasLwpOverflow: true,
+      monthlyBreakdown: {},
+      leaveUnit,
+      usagePolicy,
+      balanceRecord: alloc,
+      message: `Unpaid Leave (LWP): ${deductionAmount} ${unitLabel} will be recorded under Leave Without Pay (salary deduction applies).`,
+    };
+  }
 
   const isUnlimited = alloc
     ? Number(alloc.allocated_quota ?? 0) < 0
@@ -292,6 +316,8 @@ export async function checkLeaveBalance({
       hasBalance: true,
       isEligible: true,
       isUnlimited: true,
+      isUnpaidLeave: false,
+      lwpSource: null,
       availableDays: null,
       deductionAmount,
       paidUnits: deductionAmount,
@@ -435,9 +461,12 @@ export async function checkLeaveBalance({
       : `Available balance is ${Math.max(0, roundAmount(baseClosing - pendingPaidInYear))} ${unitLabel}`;
 
   if (convertToLwp) {
+    const lwpSource = exceededMonthlyLimit ? "monthly_limit_overflow" : "balance_exhausted";
     return {
       hasBalance: true,
       isEligible: true,
+      isUnpaidLeave: false,
+      lwpSource,
       availableDays: displayAvailable,
       deductionAmount,
       paidUnits,
@@ -594,4 +623,129 @@ export async function deductLeaveBalance(
   );
 
   return { availed: deductionAmount, closingBalance: closing, leaveUnit: lt.leaveUnit };
+}
+
+/**
+ * Records an approved LWP occurrence in `leave_lwp_records` and refreshes `user_leave_balances.lwp_taken`.
+ */
+export async function recordLwpEntry(
+  executor,
+  {
+    userId,
+    leaveRequestId,
+    leaveType,
+    startDate,
+    endDate = null,
+    leaveUnit = "days",
+    lwpDays = 0,
+    lwpUnits = 0,
+    lwpSource = "balance_exhausted",
+    reason = null,
+    notes = null,
+    approvedBy = null,
+    approvedAt = new Date(),
+    actorUserId = null,
+  }
+) {
+  const numericUnits = roundAmount(Number(lwpUnits) || 0);
+  const numericDays = roundAmount(Number(lwpDays) || 0);
+  if (numericUnits <= 0 && numericDays <= 0) {
+    return null;
+  }
+
+  const resolvedStart = String(startDate || "").slice(0, 10) || new Date().toISOString().slice(0, 10);
+  const resolvedEnd = String(endDate || resolvedStart).slice(0, 10);
+  const targetYear = resolveTargetYear(resolvedStart);
+  const normalizedType = String(leaveType || "Leave Without Pay").trim();
+
+  const [ltRows] = await executor.execute(
+    `SELECT id, leave_type, leave_unit, pay_type FROM leave_types WHERE LOWER(leave_type) = LOWER(?) AND status = 'active' LIMIT 1`,
+    [normalizedType]
+  );
+  const lt = ltRows[0] || null;
+  const resolvedLeaveType = lt?.leave_type || normalizedType;
+  const resolvedLeaveTypeId = lt?.id ? Number(lt.id) : null;
+  const resolvedUnit = leaveUnit || lt?.leave_unit || "days";
+  const resolvedSource =
+    lwpSource === "direct_lwp" || lwpSource === "monthly_limit_overflow" || lwpSource === "balance_exhausted"
+      ? lwpSource
+      : lt?.pay_type === "unpaid"
+        ? "direct_lwp"
+        : "balance_exhausted";
+
+  const formattedApprovedAt = approvedAt
+    ? new Date(approvedAt).toISOString().slice(0, 19).replace("T", " ")
+    : null;
+
+  await executor.execute(
+    `
+      INSERT INTO leave_lwp_records (
+        user_id, leave_request_id, leave_type_record_id, leave_type, year,
+        start_date, end_date, leave_unit, lwp_days, lwp_units, lwp_source,
+        reason, notes, approved_by, approved_at, created_by
+      )
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON DUPLICATE KEY UPDATE
+        leave_type_record_id = VALUES(leave_type_record_id),
+        leave_type = VALUES(leave_type),
+        year = VALUES(year),
+        start_date = VALUES(start_date),
+        end_date = VALUES(end_date),
+        leave_unit = VALUES(leave_unit),
+        lwp_days = VALUES(lwp_days),
+        lwp_units = VALUES(lwp_units),
+        lwp_source = VALUES(lwp_source),
+        reason = VALUES(reason),
+        notes = VALUES(notes),
+        approved_by = VALUES(approved_by),
+        approved_at = VALUES(approved_at)
+    `,
+    [
+      Number(userId),
+      Number(leaveRequestId),
+      resolvedLeaveTypeId,
+      resolvedLeaveType,
+      targetYear,
+      resolvedStart,
+      resolvedEnd,
+      resolvedUnit,
+      numericDays,
+      numericUnits > 0 ? numericUnits : numericDays,
+      resolvedSource,
+      reason ? String(reason).slice(0, 1000) : null,
+      notes ? String(notes).slice(0, 500) : null,
+      approvedBy ? Number(approvedBy) : null,
+      formattedApprovedAt,
+      actorUserId ? Number(actorUserId) : Number(userId),
+    ]
+  );
+
+  // Sync aggregate lwp_taken onto user_leave_balances when a matching row exists
+  const [aggRows] = await executor.execute(
+    `
+      SELECT COALESCE(SUM(lwp_units), 0) AS total_lwp
+      FROM leave_lwp_records
+      WHERE user_id = ? AND LOWER(leave_type) = LOWER(?) AND year = ?
+    `,
+    [Number(userId), resolvedLeaveType, targetYear]
+  );
+  const totalLwp = roundAmount(Number(aggRows[0]?.total_lwp ?? 0));
+
+  await executor.execute(
+    `
+      UPDATE user_leave_balances
+      SET lwp_taken = ?, updated_by = ?
+      WHERE user_id = ? AND LOWER(leave_type) = LOWER(?) AND year = ?
+    `,
+    [totalLwp, actorUserId, Number(userId), resolvedLeaveType, targetYear]
+  );
+
+  return {
+    leaveRequestId: Number(leaveRequestId),
+    year: targetYear,
+    lwpDays: numericDays,
+    lwpUnits: numericUnits > 0 ? numericUnits : numericDays,
+    lwpSource: resolvedSource,
+    totalLwpForType: totalLwp,
+  };
 }

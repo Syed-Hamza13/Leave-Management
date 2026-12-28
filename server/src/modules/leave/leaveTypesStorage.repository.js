@@ -8,6 +8,7 @@ import { escapeLikePattern } from "../../lib/recordQuery.js";
 
 const LEAVE_TYPE_PHYSICAL_COLUMNS = new Map([
   ["leave_type", { kind: "string" }],
+  ["pay_type", { kind: "string", defaultVal: "paid" }],
   ["balance", { kind: "number", defaultVal: 0 }],
   ["carry_forward", { kind: "boolean", defaultVal: false }],
   ["leave_unit", { kind: "string", defaultVal: "days" }],
@@ -340,15 +341,16 @@ export async function insertLeaveTypeRecord(connection, { table, data, actorUser
   const [result] = await connection.execute(
     `
       INSERT INTO leave_types (
-        leave_type, balance, carry_forward, leave_unit, entitlement_period,
+        leave_type, pay_type, balance, carry_forward, leave_unit, entitlement_period,
         accrual_frequency, accrual_start_month, accrual_end_month, accrual_amount,
         final_accrual_month, final_accrual_amount, custom_values,
         status, created_by, updated_by
       )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)
     `,
     [
       leaveTypeName,
+      physical.pay_type === "unpaid" ? "unpaid" : "paid",
       physical.balance ?? 0,
       physical.carry_forward ?? 0,
       physical.leave_unit ?? "days",

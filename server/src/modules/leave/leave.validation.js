@@ -141,6 +141,8 @@ export const initializeBalancesSchema = z.object({
   effectiveMonth: z.union([z.string(), z.number()]).optional().default("January"),
   userIds: z.array(z.coerce.number().int().positive()).nullable().optional(),
   leaveTypesFilter: z.array(z.string().min(1)).nullable().optional(),
+  includeSpecial: z.boolean().optional().default(false),
+  includeUnpaid: z.boolean().optional().default(false),
   overwriteExisting: z.boolean().optional().default(false),
   syncIneligible: z.boolean().optional().default(true),
 });
@@ -196,11 +198,21 @@ export const saveUsagePoliciesSchema = z.object({
     z.object({
       leaveType: z.string().trim().min(1).max(160),
       leaveTypeRecordId: z.coerce.number().int().positive().nullable().optional(),
+      leaveCategory: z.enum(["regular", "special"]).optional(),
+      payType: z.enum(["paid", "unpaid"]).optional(),
       usageCapMode: z
         .enum(["full_balance", "monthly_limit"])
         .default("full_balance"),
       quotaResetMode: z.enum(["annual_pool", "monthly_allowance"]).default("annual_pool"),
       overflowPolicy: z.enum(["block", "convert_to_lwp"]).default("block"),
+      reasonMode: z.enum(["optional", "always_required", "above_days"]).default("optional"),
+      reasonRequiredAfterDays: z.coerce.number().min(0).max(365).nullable().optional(),
+      noticeMode: z.enum(["none", "fixed", "by_duration"]).default("by_duration"),
+      noticeThresholdDays: z.coerce.number().min(0).max(365).nullable().optional(),
+      noticeDaysNormal: z.coerce.number().min(0).max(365).nullable().optional(),
+      noticeDaysLong: z.coerce.number().min(0).max(365).nullable().optional(),
+      noticeAction: z.enum(["warn", "block"]).default("warn"),
+      noticeMessageTemplate: z.string().trim().max(300).nullable().optional(),
     })
   ),
 });

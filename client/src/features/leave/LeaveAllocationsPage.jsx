@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { Link } from "react-router-dom";
 
 import Badge from "../../components/ui/Badge.jsx";
 import Button from "../../components/ui/Button.jsx";
@@ -10,6 +11,7 @@ import Select from "../../components/ui/Select.jsx";
 import { useToast } from "../../components/ui/ToastContext.js";
 import useAsyncData from "../../hooks/useAsyncData.js";
 import useMutation from "../../hooks/useMutation.js";
+import { formatDateDDMMYYYY, formatDateRangeDDMMYYYY } from "../../lib/dates.js";
 import { PERMISSIONS } from "../../lib/permissions.js";
 import { errorMessage } from "../../services/errors.js";
 import { leave as leaveApi } from "../../services/resources.js";
@@ -18,6 +20,8 @@ import { usePermissions } from "../permissions/PermissionsContext.js";
 import AdjustBalanceDialog from "./AdjustBalanceDialog.jsx";
 import EligibilityRuleDialog from "./EligibilityRuleDialog.jsx";
 import InitializeBalancesDialog from "./InitializeBalancesDialog.jsx";
+import LwpHistoryModal from "./LwpHistoryModal.jsx";
+import { formatLwpSourceLabel, lwpSourceTone } from "./lwpUtils.js";
 import MidYearBulkDialog from "./MidYearBulkDialog.jsx";
 import UsagePolicyDialog from "./UsagePolicyDialog.jsx";
 
@@ -69,6 +73,13 @@ export default function LeaveAllocationsPage() {
   const [userFilter, setUserFilter] = useState("all");
   const [leaveTypeFilter, setLeaveTypeFilter] = useState("all");
   const [eligibilityFilter, setEligibilityFilter] = useState("all");
+  const [lwpSourceFilter, setLwpSourceFilter] = useState("all");
+  const [lwpHistoryDialog, setLwpHistoryDialog] = useState({
+    open: false,
+    title: "",
+    subtitle: "",
+    records: [],
+  });
 
   const [initDialogOpen, setInitDialogOpen] = useState(false);
   const [bulkDialogOpen, setBulkDialogOpen] = useState(false);
@@ -107,6 +118,7 @@ export default function LeaveAllocationsPage() {
   );
   const users = useMemo(() => overview.users || [], [overview.users]);
   const balances = useMemo(() => overview.balances || [], [overview.balances]);
+  const lwpRecords = useMemo(() => overview.lwpRecords || [], [overview.lwpRecords]);
 
   const yearOptions = useMemo(() => {
     const base = new Date().getFullYear();
@@ -164,6 +176,7 @@ export default function LeaveAllocationsPage() {
     }
 
     for (const lt of leaveTypes) {
+      if (lt.payType === "unpaid") continue;
       const typeKey = String(lt.leaveType || "").trim().toLowerCase();
       const matchedSet = Array.isArray(lt.matchedUserIds) ? new Set(lt.matchedUserIds) : null;
       if (!matchedSet) continue;
@@ -185,6 +198,9 @@ export default function LeaveAllocationsPage() {
           allocatedQuota: 0,
           carryForward: 0,
           availed: 0,
+          lwpTaken: 0,
+          lwpDays: 0,
+          lwpCount: 0,
           closingBalance: 0,
           isEligible: false,
           isOverridden: false,
@@ -196,12 +212,91 @@ export default function LeaveAllocationsPage() {
       }
     }
 
+    // Also include LWP summary rows when an employee has approved LWP on an uninitialized type (e.g. Direct Leave Without Pay)
+    const directLwpGroups = new Map();
+    for (const rec of lwpRecords) {
+      const typeKey = String(rec.leaveType || "").trim().toLowerCase();
+      const pairKey = `${rec.userId}::${typeKey}`;
+      if (seen.has(pairKey)) continue;
+      const cur = directLwpGroups.get(pairKey) || {
+        rec,
+        units: 0,
+        days: 0,
+        count: 0,
+      };
+      cur.units = Math.round((cur.units + (Number(rec.lwpUnits) || 0)) * 100) / 100;
+      cur.days = Math.round((cur.days + (Number(rec.lwpDays) || 0)) * 100) / 100;
+      cur.count += 1;
+      directLwpGroups.set(pairKey, cur);
+    }
+
+    for (const [pairKey, grp] of directLwpGroups.entries()) {
+      const { rec, units, days, count } = grp;
+      seen.add(pairKey);
+      list.push({
+        id: `lwp-summary-${rec.userId}-${rec.leaveType}`,
+        userId: rec.userId,
+        userName: rec.userName || `User #${rec.userId}`,
+        userEmail: rec.userEmail || "",
+        leaveTypeRecordId: rec.leaveTypeRecordId ?? null,
+        leaveType: rec.leaveType,
+        payType: "unpaid",
+        year,
+        leaveUnit: rec.leaveUnit || "days",
+        allocatedQuota: -1,
+        carryForward: 0,
+        availed: 0,
+        lwpTaken: units,
+        lwpDays: days,
+        lwpCount: count,
+        closingBalance: -1,
+        isEligible: true,
+        isOverridden: false,
+        isSyntheticLwpRow: true,
+        sourceMode: "lwp",
+        effectiveMonth: null,
+        notes: "Direct Leave Without Pay",
+      });
+    }
+
     return list.sort((a, b) => {
       const userCmp = String(a.userName || "").localeCompare(String(b.userName || ""));
       if (userCmp !== 0) return userCmp;
       return String(a.leaveType || "").localeCompare(String(b.leaveType || ""));
     });
-  }, [balances, leaveTypes, users, year]);
+  }, [balances, leaveTypes, users, year, lwpRecords]);
+
+  const filteredLwpRecords = useMemo(() => {
+    const needle = search.trim().toLowerCase();
+    return lwpRecords.filter((rec) => {
+      if (userFilter !== "all" && String(rec.userId) !== String(userFilter)) return false;
+      if (leaveTypeFilter !== "all" && rec.leaveType !== leaveTypeFilter) return false;
+      if (lwpSourceFilter !== "all" && rec.lwpSource !== lwpSourceFilter) return false;
+
+      if (!needle) return true;
+      return [
+        rec.userName,
+        rec.userEmail,
+        rec.leaveType,
+        rec.reason,
+        rec.notes,
+        rec.startDate,
+        rec.endDate,
+        formatDateDDMMYYYY(rec.startDate),
+        formatDateDDMMYYYY(rec.endDate),
+      ]
+        .filter(Boolean)
+        .some((v) => String(v).toLowerCase().includes(needle));
+    });
+  }, [lwpRecords, search, userFilter, leaveTypeFilter, lwpSourceFilter]);
+
+  const filteredLwpTotalDays = useMemo(
+    () =>
+      Math.round(
+        filteredLwpRecords.reduce((sum, r) => sum + (Number(r.lwpDays) || 0), 0) * 100
+      ) / 100,
+    [filteredLwpRecords]
+  );
 
   const filteredBalances = useMemo(() => {
     const needle = search.trim().toLowerCase();
@@ -295,6 +390,29 @@ export default function LeaveAllocationsPage() {
     reload();
   }
 
+  function openEmployeeLwpHistory(row) {
+    const matching = lwpRecords.filter(
+      (rec) =>
+        Number(rec.userId) === Number(row.userId) &&
+        String(rec.leaveType || "").trim().toLowerCase() ===
+          String(row.leaveType || "").trim().toLowerCase()
+    );
+    const displayRecords =
+      matching.length > 0
+        ? matching
+        : lwpRecords.filter((rec) => Number(rec.userId) === Number(row.userId));
+
+    setLwpHistoryDialog({
+      open: true,
+      title: `LWP History — ${row.userName || `User #${row.userId}`} (${year})`,
+      subtitle:
+        matching.length > 0
+          ? `Exact LWP dates recorded under ${row.leaveType} in ${year}.`
+          : `All Leave Without Pay (LWP) dates recorded in ${year}.`,
+      records: displayRecords,
+    });
+  }
+
   const columns = [
     {
       key: "employee",
@@ -316,9 +434,13 @@ export default function LeaveAllocationsPage() {
             {row.leaveUnit && <Badge tone="neutral">{row.leaveUnit}</Badge>}
           </div>
           <div className="flex items-center justify-center gap-1 flex-wrap">
-            <Badge tone={row.isEligible ? "success" : "danger"}>
-              {row.isEligible ? "Eligible" : "Not Eligible"}
-            </Badge>
+            {row.payType === "unpaid" ? (
+              <Badge tone="danger">Unpaid (LWP)</Badge>
+            ) : (
+              <Badge tone={row.isEligible ? "success" : "danger"}>
+                {row.isEligible ? "Eligible" : "Not Eligible"}
+              </Badge>
+            )}
             {row.isOverridden && <Badge tone="info">Override</Badge>}
           </div>
         </div>
@@ -328,6 +450,9 @@ export default function LeaveAllocationsPage() {
       key: "allocatedQuota",
       header: "Allocated",
       render: (row) => {
+        if (row.payType === "unpaid" || row.isSyntheticLwpRow) {
+          return <span className="text-xs text-slate-500">Unpaid (No Cap)</span>;
+        }
         const isUnlimited = Number(row.allocatedQuota) === -1;
         return (
           <div>
@@ -349,12 +474,20 @@ export default function LeaveAllocationsPage() {
     {
       key: "availed",
       header: "Availed",
-      render: (row) => <span className="text-slate-700">{formatNumber(row.availed)}</span>,
+      render: (row) =>
+        row.payType === "unpaid" || row.isSyntheticLwpRow ? (
+          <span className="text-slate-400">—</span>
+        ) : (
+          <span className="text-slate-700">{formatNumber(row.availed)}</span>
+        ),
     },
     {
       key: "closingBalance",
       header: "Remaining",
       render: (row) => {
+        if (row.payType === "unpaid" || row.isSyntheticLwpRow) {
+          return <Badge tone="neutral">Unpaid</Badge>;
+        }
         const isUnlimited = Number(row.allocatedQuota) === -1;
         if (isUnlimited) {
           return <Badge tone="info">Unlimited</Badge>;
@@ -367,23 +500,119 @@ export default function LeaveAllocationsPage() {
         return <Badge tone={tone}>{formatNumber(rem)}</Badge>;
       },
     },
+    {
+      key: "lwpTaken",
+      header: "LWP Taken",
+      render: (row) => {
+        const lwpVal = Number(row.lwpTaken) || 0;
+        if (lwpVal <= 0) {
+          return <span className="text-xs text-slate-400">0</span>;
+        }
+        return (
+          <button
+            type="button"
+            onClick={() => openEmployeeLwpHistory(row)}
+            className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-semibold text-amber-900 hover:bg-amber-200 transition-colors cursor-pointer"
+            title="Click to see exact LWP dates"
+          >
+            <span>
+              {formatNumber(lwpVal)} {row.leaveUnit || "days"}
+            </span>
+            <span className="text-[10px] underline">View</span>
+          </button>
+        );
+      },
+    },
     ...(canManage
       ? [
           {
             key: "actions",
             header: "Actions",
-            render: (row) => (
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={() => setAdjustDialog({ open: true, row })}
-              >
-                Adjust
-              </Button>
-            ),
+            render: (row) =>
+              row.isSyntheticLwpRow ? (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => openEmployeeLwpHistory(row)}
+                >
+                  View Dates
+                </Button>
+              ) : (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setAdjustDialog({ open: true, row })}
+                >
+                  Adjust
+                </Button>
+              ),
           },
         ]
       : []),
+  ];
+
+  const lwpColumns = [
+    {
+      key: "employee",
+      header: "Employee",
+      render: (row) => (
+        <div className="min-w-[150px]">
+          <div className="font-medium text-slate-900">{row.userName || `User #${row.userId}`}</div>
+          {row.userEmail && <div className="text-xs text-slate-500">{row.userEmail}</div>}
+        </div>
+      ),
+    },
+    {
+      key: "dates",
+      header: "LWP Dates",
+      render: (row) => (
+        <span className="text-sm font-medium text-slate-800 whitespace-nowrap">
+          {formatDateRangeDDMMYYYY(row.startDate, row.endDate)}
+        </span>
+      ),
+    },
+    {
+      key: "leaveType",
+      header: "Leave Type",
+      render: (row) => <span className="font-medium text-slate-800">{row.leaveType}</span>,
+    },
+    {
+      key: "lwpDays",
+      header: "LWP Charged",
+      render: (row) => (
+        <Badge tone="danger">
+          {formatNumber(row.lwpUnits ?? row.lwpDays)} {row.leaveUnit || "days"}
+        </Badge>
+      ),
+    },
+    {
+      key: "lwpSource",
+      header: "Why LWP Applied",
+      render: (row) => (
+        <Badge tone={lwpSourceTone(row.lwpSource)}>{formatLwpSourceLabel(row.lwpSource)}</Badge>
+      ),
+    },
+    {
+      key: "reason",
+      header: "Reason / Notes",
+      render: (row) => (
+        <span className="text-xs text-slate-600 line-clamp-2 max-w-[240px]">
+          {row.reason || row.notes || "—"}
+        </span>
+      ),
+    },
+    {
+      key: "approvedAt",
+      header: "Approved On",
+      render: (row) => (
+        <div className="text-xs text-slate-500 whitespace-nowrap">
+          <div>{formatDateDDMMYYYY(row.approvedAt)}</div>
+          {row.approvedByName && (
+            <div className="text-[11px] text-slate-400">by {row.approvedByName}</div>
+          )}
+        </div>
+      ),
+    },
   ];
 
   return (
@@ -401,6 +630,18 @@ export default function LeaveAllocationsPage() {
             onClick={() => setActiveTab("balances")}
           >
             Employee Leave Balances ({allAllocationRows.length})
+          </button>
+
+          <button
+            type="button"
+            className={`pb-2 text-sm font-semibold transition-colors border-b-2 ${
+              activeTab === "lwp"
+                ? "border-indigo-600 text-indigo-600"
+                : "border-transparent text-slate-500 hover:text-slate-700"
+            }`}
+            onClick={() => setActiveTab("lwp")}
+          >
+            LWP History ({lwpRecords.length})
           </button>
 
           <button
@@ -426,6 +667,10 @@ export default function LeaveAllocationsPage() {
               onChange={(e) => setYear(Number(e.target.value))}
             />
           </div>
+
+          <Link to={`/leave/calendar?year=${year}`}>
+            <Button variant="secondary">Calendar &amp; Report</Button>
+          </Link>
 
           {canManage && (
             <>
@@ -522,6 +767,81 @@ export default function LeaveAllocationsPage() {
             />
           )}
         </div>
+      ) : activeTab === "lwp" ? (
+        <div className="flex flex-col flex-1 min-h-0 gap-4 overflow-hidden">
+          {/* LWP Filters & Summary */}
+          <div className="shrink-0 bg-white rounded-lg border border-slate-200 p-4 space-y-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <SearchInput
+                value={search}
+                onChange={setSearch}
+                placeholder="Search employee, date, reason..."
+              />
+              <Select
+                value={userFilter}
+                options={userFilterOptions}
+                onChange={(e) => setUserFilter(e.target.value)}
+              />
+              <Select
+                value={leaveTypeFilter}
+                options={leaveTypeFilterOptions}
+                onChange={(e) => setLeaveTypeFilter(e.target.value)}
+              />
+              <Select
+                value={lwpSourceFilter}
+                options={[
+                  { value: "all", label: "All LWP Reasons" },
+                  { value: "direct_lwp", label: "Direct Unpaid Leave" },
+                  { value: "monthly_limit_overflow", label: "Monthly Limit Exceeded" },
+                  { value: "balance_exhausted", label: "Paid Balance Exhausted" },
+                ]}
+                onChange={(e) => setLwpSourceFilter(e.target.value)}
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 pt-1 border-t border-slate-100">
+              <span>
+                Showing <strong>{filteredLwpRecords.length}</strong> LWP entry(s) in{" "}
+                <strong>{year}</strong>
+              </span>
+              <span className="font-semibold text-rose-700">
+                Total LWP Days: {formatNumber(filteredLwpTotalDays)} day(s)
+              </span>
+            </div>
+          </div>
+
+          {lwpRecords.length === 0 ? (
+            <EmptyState
+              title={`No Leave Without Pay Records for ${year}`}
+              description="When employees take Unpaid (LWP) leaves or exceed paid monthly limits/balances, exact dates and counts are logged here."
+            />
+          ) : filteredLwpRecords.length === 0 ? (
+            <EmptyState
+              title="No matching LWP entries"
+              description="Try clearing one of the filters to view recorded LWP leaves."
+              action={
+                <Button
+                  variant="secondary"
+                  onClick={() => {
+                    setSearch("");
+                    setUserFilter("all");
+                    setLeaveTypeFilter("all");
+                    setLwpSourceFilter("all");
+                  }}
+                >
+                  Clear Filters
+                </Button>
+              }
+            />
+          ) : (
+            <DataTable
+              columns={lwpColumns}
+              rows={filteredLwpRecords}
+              rowKey="id"
+              className="flex-1 min-h-0"
+            />
+          )}
+        </div>
       ) : (
         <div className="flex-1 min-h-0 overflow-y-auto space-y-4 pr-1 pb-4">
           <div className="rounded-lg bg-indigo-50 border border-indigo-200 px-4 py-3 text-sm text-indigo-900">
@@ -546,18 +866,43 @@ export default function LeaveAllocationsPage() {
                   conditions: [],
                 };
                 const isConditional = rule.eligibilityMode === "conditions";
-                const usagePolicy = lt.usagePolicy || {
+                const usagePolicy = {
                   leaveType: lt.leaveType,
                   leaveTypeRecordId: lt.recordId,
+                  leaveCategory: lt.leaveCategory || "regular",
+                  payType: lt.payType || "paid",
                   usageCapMode: "full_balance",
                   quotaResetMode: "annual_pool",
                   overflowPolicy: "block",
+                  reasonMode: "optional",
+                  reasonRequiredAfterDays: 2,
+                  noticeMode: "by_duration",
+                  noticeThresholdDays: 6,
+                  noticeDaysNormal: 2,
+                  noticeDaysLong: 7,
+                  noticeAction: "warn",
+                  noticeMessageTemplate: null,
+                  ...(lt.usagePolicy || {}),
                 };
+                const isSpecial = (lt.leaveCategory || usagePolicy.leaveCategory) === "special";
+                const isUnpaid = (lt.payType || usagePolicy.payType) === "unpaid";
                 const capLabel =
                   usagePolicy.usageCapMode === "monthly_limit"
                     ? "Monthly Cap (Accrual)"
                     : "Full Balance Allowed";
                 const isAutoLwp = usagePolicy.overflowPolicy === "convert_to_lwp";
+                const reasonLabel =
+                  usagePolicy.reasonMode === "always_required"
+                    ? "Reason: Mandatory"
+                    : usagePolicy.reasonMode === "above_days"
+                      ? `Reason: Mandatory > ${usagePolicy.reasonRequiredAfterDays ?? 2}d`
+                      : "Reason: Optional";
+                const noticeLabel =
+                  usagePolicy.noticeMode === "none"
+                    ? "Notice: None"
+                    : usagePolicy.noticeMode === "fixed"
+                      ? `Notice: ${usagePolicy.noticeDaysNormal ?? 0}d (${usagePolicy.noticeAction === "block" ? "Block" : "Warn"})`
+                      : `Notice: ≤${usagePolicy.noticeThresholdDays ?? 6}d→${usagePolicy.noticeDaysNormal ?? 2}d / >${usagePolicy.noticeThresholdDays ?? 6}d→${usagePolicy.noticeDaysLong ?? 7}d (${usagePolicy.noticeAction === "block" ? "Block" : "Warn"})`;
 
                 return (
                   <div
@@ -567,7 +912,15 @@ export default function LeaveAllocationsPage() {
                     <div className="space-y-2.5">
                       <div className="flex items-start justify-between gap-2">
                         <div>
-                          <h3 className="text-base font-semibold text-slate-900">{lt.leaveType}</h3>
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <h3 className="text-base font-semibold text-slate-900">{lt.leaveType}</h3>
+                            <Badge tone={isUnpaid ? "danger" : "success"}>
+                              {isUnpaid ? "Unpaid (LWP)" : "Paid"}
+                            </Badge>
+                            <Badge tone={isSpecial ? "warning" : "neutral"}>
+                              {isSpecial ? "Special / Event" : "Regular"}
+                            </Badge>
+                          </div>
                           <p className="text-xs text-slate-500 mt-0.5">
                             Annual Quota:{" "}
                             <span className="font-medium text-slate-700">
@@ -609,16 +962,36 @@ export default function LeaveAllocationsPage() {
                       </div>
 
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <Badge
-                          tone={usagePolicy.usageCapMode === "full_balance" ? "neutral" : "info"}
-                        >
-                          {capLabel}
-                        </Badge>
-                        {usagePolicy.quotaResetMode === "monthly_allowance" && (
-                          <Badge tone="neutral">Resets Monthly</Badge>
+                        {isUnpaid ? (
+                          <Badge tone="danger">Logs Directly to LWP</Badge>
+                        ) : (
+                          <>
+                            <Badge
+                              tone={usagePolicy.usageCapMode === "full_balance" ? "neutral" : "info"}
+                            >
+                              {capLabel}
+                            </Badge>
+                            {usagePolicy.quotaResetMode === "monthly_allowance" && (
+                              <Badge tone="neutral">Resets Monthly</Badge>
+                            )}
+                            <Badge tone={isAutoLwp ? "warning" : "neutral"}>
+                              {isAutoLwp ? "Excess -> Auto LWP" : "Excess -> Blocked"}
+                            </Badge>
+                          </>
                         )}
-                        <Badge tone={isAutoLwp ? "warning" : "neutral"}>
-                          {isAutoLwp ? "Excess -> Auto LWP" : "Excess -> Blocked"}
+                        <Badge tone={usagePolicy.reasonMode === "optional" ? "neutral" : "info"}>
+                          {reasonLabel}
+                        </Badge>
+                        <Badge
+                          tone={
+                            usagePolicy.noticeMode === "none"
+                              ? "neutral"
+                              : usagePolicy.noticeAction === "block"
+                                ? "danger"
+                                : "info"
+                          }
+                        >
+                          {noticeLabel}
                         </Badge>
                       </div>
                     </div>
@@ -731,6 +1104,18 @@ export default function LeaveAllocationsPage() {
           }
           onSave={handleSaveUsagePolicy}
           saving={saving}
+        />
+      )}
+
+      {lwpHistoryDialog.open && (
+        <LwpHistoryModal
+          open={lwpHistoryDialog.open}
+          title={lwpHistoryDialog.title}
+          subtitle={lwpHistoryDialog.subtitle}
+          records={lwpHistoryDialog.records}
+          onClose={() =>
+            setLwpHistoryDialog({ open: false, title: "", subtitle: "", records: [] })
+          }
         />
       )}
     </div>

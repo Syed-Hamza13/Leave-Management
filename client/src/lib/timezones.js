@@ -43,17 +43,31 @@ export function formatFullDateTimeInTimezone(input, timezone = DEFAULT_TIMEZONE)
   const date = parseUtcDate(input);
   if (!date) return "";
   try {
-    return new Intl.DateTimeFormat("en-IN", {
-      timeZone: timezone || DEFAULT_TIMEZONE,
+    const tz = timezone || DEFAULT_TIMEZONE;
+    const parts = new Intl.DateTimeFormat("en-GB", {
+      timeZone: tz,
       day: "2-digit",
-      month: "short",
+      month: "2-digit",
+      year: "numeric",
+    }).formatToParts(date);
+    const day = parts.find((p) => p.type === "day")?.value;
+    const month = parts.find((p) => p.type === "month")?.value;
+    const year = parts.find((p) => p.type === "year")?.value;
+    const timeStr = formatTimeInTimezone(date, tz);
+    if (day && month && year) {
+      return `${day}/${month}/${year}, ${timeStr}`;
+    }
+    return new Intl.DateTimeFormat("en-GB", {
+      timeZone: tz,
+      day: "2-digit",
+      month: "2-digit",
       year: "numeric",
       hour: "2-digit",
       minute: "2-digit",
       hour12: true,
     }).format(date);
   } catch {
-    return date.toLocaleString();
+    return date.toLocaleString("en-GB");
   }
 }
 
@@ -79,13 +93,18 @@ export function formatNotificationTimestamp(input, timezone = DEFAULT_TIMEZONE) 
           relative = `${diffDay}d ago`;
         } else {
           try {
-            relative = new Intl.DateTimeFormat("en-IN", {
+            const parts = new Intl.DateTimeFormat("en-GB", {
               timeZone: timezone || DEFAULT_TIMEZONE,
               day: "2-digit",
-              month: "short",
-            }).format(date);
+              month: "2-digit",
+              year: "numeric",
+            }).formatToParts(date);
+            const day = parts.find((p) => p.type === "day")?.value;
+            const month = parts.find((p) => p.type === "month")?.value;
+            const year = parts.find((p) => p.type === "year")?.value;
+            relative = day && month && year ? `${day}/${month}/${year}` : date.toLocaleDateString("en-GB");
           } catch {
-            relative = date.toLocaleDateString();
+            relative = date.toLocaleDateString("en-GB");
           }
         }
       }

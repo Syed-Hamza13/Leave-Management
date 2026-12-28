@@ -1,3 +1,5 @@
+import { formatDateDDMMYYYY } from "../../lib/dates.js";
+
 /*
  * Records store typed values in a JSON payload, so a cell is rendered from the
  * value's storage family rather than from a per-type component tree.
@@ -23,6 +25,8 @@ export function formatRecordValue(value, { storage = "string", options = null } 
   if (isEmptyValue(value)) return "—";
 
   if (storage === "boolean") return value ? "Yes" : "No";
+
+  if (storage === "date") return formatDateDDMMYYYY(value);
 
   if (storage === "reference") {
     if (Array.isArray(value)) {

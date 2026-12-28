@@ -1,6 +1,6 @@
 import { Router } from "express";
 import { requireAuth } from "../../middleware/requireAuth.js";
-import { requirePermission } from "../../middleware/requirePermission.js";
+import { attachPermissions, requirePermission } from "../../middleware/requirePermission.js";
 import { PERMISSIONS } from "../../lib/permissions.js";
 import {
   previewLeaveHandler,
@@ -17,6 +17,9 @@ import {
   getLeaveSettingsHandler,
   saveLeaveSettingsHandler,
   getMyBalancesHandler,
+  getMyLwpRecordsHandler,
+  getLwpRecordsHandler,
+  getCalendarReportHandler,
   getAllocationOverviewHandler,
   initializeBalancesHandler,
   adjustBalanceHandler,
@@ -61,8 +64,11 @@ export function createLeaveRoutes() {
   router.post("/settings", requirePermission(MANAGE), saveLeaveSettingsHandler);
   router.put("/settings", requirePermission(MANAGE), saveLeaveSettingsHandler);
 
-  // User Leave Allocations, Eligibility Rules, & Mid-Year Balance Initialization
+  // User Leave Allocations, Eligibility Rules, & Monthly Calendar Report
   router.get("/my-balances", getMyBalancesHandler);
+  router.get("/my-lwp", getMyLwpRecordsHandler);
+  router.get("/calendar-report", attachPermissions, getCalendarReportHandler);
+  router.get("/lwp-records", requirePermission(MANAGE), getLwpRecordsHandler);
   router.get("/allocations", requirePermission(MANAGE), getAllocationOverviewHandler);
   router.post("/allocations/initialize", requirePermission(MANAGE), initializeBalancesHandler);
   router.post("/allocations/adjust", requirePermission(MANAGE), adjustBalanceHandler);

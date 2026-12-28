@@ -58,7 +58,9 @@ export default function InitializeBalancesDialog({
   const [syncIneligible, setSyncIneligible] = useState(true);
   const [selectedUserIds, setSelectedUserIds] = useState([]);
   const [selectedTypes, setSelectedTypes] = useState(() =>
-    leaveTypes.map((lt) => lt.leaveType)
+    leaveTypes
+      .filter((lt) => lt.leaveCategory !== "special" && lt.payType !== "unpaid")
+      .map((lt) => lt.leaveType)
   );
 
   const previewRows = useMemo(
@@ -91,12 +93,16 @@ export default function InitializeBalancesDialog({
 
   function handleSubmit(e) {
     e.preventDefault();
+    const includeSpecial = selectedTypes.some(
+      (name) => leaveTypes.find((lt) => lt.leaveType === name)?.leaveCategory === "special"
+    );
     onInitialize({
       year,
       mode,
       effectiveMonth,
       userIds: selectedUserIds.length > 0 ? selectedUserIds : null,
       leaveTypesFilter: selectedTypes.length > 0 ? selectedTypes : null,
+      includeSpecial,
       overwriteExisting,
       syncIneligible,
     });
@@ -188,6 +194,16 @@ export default function InitializeBalancesDialog({
                       className="h-3.5 w-3.5 accent-indigo-600"
                     />
                     <span className="font-medium text-ink">{lt.leaveType}</span>
+                    {lt.payType === "unpaid" && (
+                      <span className="rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-semibold text-rose-800">
+                        Unpaid (LWP)
+                      </span>
+                    )}
+                    {lt.leaveCategory === "special" && (
+                      <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+                        Special
+                      </span>
+                    )}
                     <span className="text-ink-muted">
                       ({lt.eligibleCount}/{lt.totalActiveUsers} eligible)
                     </span>

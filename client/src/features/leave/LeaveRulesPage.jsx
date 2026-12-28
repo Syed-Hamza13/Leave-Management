@@ -1070,8 +1070,8 @@ export default function LeaveRulesPage() {
                               {approverNotificationTitleTemplate
                                 .replace(/{applicant}/g, "User1 User1")
                                 .replace(/{leaveType}/g, "Privilege Leave")
-                                .replace(/{startDate}/g, "2026-12-03")
-                                .replace(/{endDate}/g, "2026-12-05")
+                                .replace(/{startDate}/g, "03/12/2026")
+                                .replace(/{endDate}/g, "05/12/2026")
                                 .replace(/{days}/g, "3")
                                 .replace(/{reason}/g, "Family function")
                                 .replace(/{step}/g, "Step 1: Center In-Charge")
@@ -1081,8 +1081,8 @@ export default function LeaveRulesPage() {
                               {approverNotificationMessageTemplate
                                 .replace(/{applicant}/g, "User1 User1")
                                 .replace(/{leaveType}/g, "Privilege Leave")
-                                .replace(/{startDate}/g, "2026-12-03")
-                                .replace(/{endDate}/g, "2026-12-05")
+                                .replace(/{startDate}/g, "03/12/2026")
+                                .replace(/{endDate}/g, "05/12/2026")
                                 .replace(/{days}/g, "3")
                                 .replace(/{reason}/g, "Family function")
                                 .replace(/{step}/g, "Step 1: Center In-Charge")
@@ -1239,8 +1239,8 @@ export default function LeaveRulesPage() {
                           {ccApprovalTitleTemplate
                             .replace(/{applicant}/g, "User1 User1")
                             .replace(/{leaveType}/g, "Privilege Leave")
-                            .replace(/{startDate}/g, "2026-12-03")
-                            .replace(/{endDate}/g, "2026-12-05")
+                            .replace(/{startDate}/g, "03/12/2026")
+                            .replace(/{endDate}/g, "05/12/2026")
                             .replace(/{days}/g, "3")
                             .replace(/{status}/g, "Approved")
                             .replace(/{reason}/g, "Family function")
@@ -1251,8 +1251,8 @@ export default function LeaveRulesPage() {
                           {ccApprovalMessageTemplate
                             .replace(/{applicant}/g, "User1 User1")
                             .replace(/{leaveType}/g, "Privilege Leave")
-                            .replace(/{startDate}/g, "2026-12-03")
-                            .replace(/{endDate}/g, "2026-12-05")
+                            .replace(/{startDate}/g, "03/12/2026")
+                            .replace(/{endDate}/g, "05/12/2026")
                             .replace(/{days}/g, "3")
                             .replace(/{status}/g, "Approved")
                             .replace(/{reason}/g, "Family function")

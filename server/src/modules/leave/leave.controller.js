@@ -27,12 +27,15 @@ import {
   getLeaveSettings,
   saveLeaveSettings,
   getMyLeaveBalancesForUser,
+  getMonthlyCalendarReport,
 } from "./leave.service.js";
+import { PERMISSIONS } from "../../lib/permissions.js";
 import {
   getAllocationOverview,
   initializeUserBalances,
   upsertUserBalance,
   bulkUpsertUserBalances,
+  listLwpRecords,
   getEligibilityRules,
   saveEligibilityRules,
   previewEligibilityRule,
@@ -227,6 +230,58 @@ export async function getMyBalancesHandler(req, res, next) {
 
     const balances = await getMyLeaveBalancesForUser(userId, year, month);
     return ok(res, balances);
+  } catch (error) {
+    return next(error);
+  }
+}
+
+export async function getMyLwpRecordsHandler(req, res, next) {
+  try {
+    const userId = getActorUserId(req);
+    const year = req.query.year ? Number(req.query.year) : new Date().getFullYear();
+    const data = await listLwpRecords({ year, userId });
+    return ok(res, data);
+  } catch (error) {
+    return next(error);
+  }
+}
+
+export async function getLwpRecordsHandler(req, res, next) {
+  try {
+    const year = req.query.year ? Number(req.query.year) : new Date().getFullYear();
+    const userId = req.query.userId ? Number(req.query.userId) : null;
+    const leaveType = req.query.leaveType || null;
+    const data = await listLwpRecords({ year, userId, leaveType });
+    return ok(res, data);
+  } catch (error) {
+    return next(error);
+  }
+}
+
+export async function getCalendarReportHandler(req, res, next) {
+  try {
+    const actorUserId = getActorUserId(req);
+    const perms = req.permissions || new Set();
+    const canViewAll =
+      perms.has(PERMISSIONS.SETTINGS_MANAGE) ||
+      perms.has(PERMISSIONS.TABLES_MANAGE) ||
+      perms.has(PERMISSIONS.FORMS_MANAGE) ||
+      perms.has(PERMISSIONS.ORGANIZATION_MANAGE) ||
+      perms.has(PERMISSIONS.USERS_VIEW);
+
+    const year = req.query.year ? Number(req.query.year) : new Date().getFullYear();
+    const month = req.query.month ? Number(req.query.month) : new Date().getMonth() + 1;
+    const requestedUserId =
+      req.query.userId && req.query.userId !== "all" ? Number(req.query.userId) : null;
+
+    const report = await getMonthlyCalendarReport({
+      year,
+      month,
+      userId: canViewAll ? requestedUserId : actorUserId,
+      canViewAll,
+      actorUserId,
+    });
+    return ok(res, report);
   } catch (error) {
     return next(error);
   }

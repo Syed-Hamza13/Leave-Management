@@ -19,13 +19,17 @@ export default function MidYearBulkDialog({
   onSaveBulk,
   saving,
 }) {
+  const paidLeaveTypes = useMemo(
+    () => leaveTypes.filter((lt) => lt.payType !== "unpaid"),
+    [leaveTypes]
+  );
   const [selectedType, setSelectedType] = useState(
-    () => leaveTypes[0]?.leaveType || ""
+    () => paidLeaveTypes[0]?.leaveType || leaveTypes[0]?.leaveType || ""
   );
   const [editMode, setEditMode] = useState("remaining"); // "remaining" | "availed"
   const [edits, setEdits] = useState({});
 
-  const activeCatalog = leaveTypes.find((lt) => lt.leaveType === selectedType);
+  const activeCatalog = paidLeaveTypes.find((lt) => lt.leaveType === selectedType) || leaveTypes.find((lt) => lt.leaveType === selectedType);
 
   const rows = useMemo(() => {
     const byUser = new Map();
@@ -107,7 +111,7 @@ export default function MidYearBulkDialog({
             id="bulk-leave-type"
             label="Leave Type"
             value={selectedType}
-            options={leaveTypes.map((lt) => ({
+            options={(paidLeaveTypes.length > 0 ? paidLeaveTypes : leaveTypes).map((lt) => ({
               value: lt.leaveType,
               label: `${lt.leaveType} (Quota: ${lt.balance < 0 ? "Unlimited" : lt.balance} ${lt.leaveUnit})`,
             }))}

@@ -106,6 +106,8 @@ export async function getLeaveTypesCatalog() {
     return {
       recordId: Number(row.id),
       leaveType: String(row.leave_type || "").trim(),
+      leaveCategory: String(row.leave_category || "regular").trim().toLowerCase() === "special" ? "special" : "regular",
+      payType: String(row.pay_type || "paid").trim().toLowerCase() === "unpaid" ? "unpaid" : "paid",
       balance: Number(row.balance ?? 0),
       leaveUnit: String(row.leave_unit ?? "days").trim().toLowerCase() || "days",
       carryForward: Boolean(row.carry_forward),
@@ -122,6 +124,7 @@ export async function getLeaveTypesCatalog() {
       values: {
         ...custom,
         leave_type: String(row.leave_type || "").trim(),
+        pay_type: String(row.pay_type || "paid").trim().toLowerCase() === "unpaid" ? "unpaid" : "paid",
         balance: Number(row.balance ?? 0),
         carry_forward: Boolean(row.carry_forward),
         leave_unit: String(row.leave_unit ?? "days").trim().toLowerCase() || "days",
@@ -311,6 +314,35 @@ export async function saveUsagePolicies(policies, actorUserId = null) {
       [USAGE_POLICIES_SETTING_KEY, stringifyJsonColumn(policies), actorUserId]
     );
 
+    for (const p of policies) {
+      const hasCategory = p.leaveCategory === "regular" || p.leaveCategory === "special";
+      const hasPayType = p.payType === "paid" || p.payType === "unpaid";
+      if (!hasCategory && !hasPayType) continue;
+
+      const sets = ["updated_by = ?"];
+      const params = [actorUserId];
+      if (hasCategory) {
+        sets.push("leave_category = ?");
+        params.push(p.leaveCategory);
+      }
+      if (hasPayType) {
+        sets.push("pay_type = ?");
+        params.push(p.payType);
+      }
+
+      if (p.leaveTypeRecordId) {
+        await conn.execute(
+          `UPDATE leave_types SET ${sets.join(", ")} WHERE id = ?`,
+          [...params, Number(p.leaveTypeRecordId)]
+        );
+      } else if (p.leaveType) {
+        await conn.execute(
+          `UPDATE leave_types SET ${sets.join(", ")} WHERE LOWER(leave_type) = LOWER(?)`,
+          [...params, String(p.leaveType).trim()]
+        );
+      }
+    }
+
     await recordAudit({
       connection: conn,
       action: "leave.usage_policy.update",
@@ -338,10 +370,85 @@ export function findUsagePolicyForType(policies, leaveTypeItem) {
   return {
     leaveType: saved?.leaveType || typeName,
     leaveTypeRecordId: saved?.leaveTypeRecordId ?? recordId ?? null,
+    leaveCategory:
+      leaveTypeItem?.leaveCategory ||
+      (saved?.leaveCategory === "special" ? "special" : "regular"),
+    payType:
+      leaveTypeItem?.payType ||
+      (saved?.payType === "unpaid" ? "unpaid" : "paid"),
     usageCapMode:
       saved?.usageCapMode === "monthly_limit" ? "monthly_limit" : "full_balance",
     quotaResetMode: saved?.quotaResetMode || "annual_pool",
     overflowPolicy: saved?.overflowPolicy || "block",
+    reasonMode:
+      saved?.reasonMode === "always_required" || saved?.reasonMode === "above_days"
+        ? saved.reasonMode
+        : "optional",
+    reasonRequiredAfterDays:
+      saved?.reasonRequiredAfterDays !== null && saved?.reasonRequiredAfterDays !== undefined
+        ? Math.max(0, Number(saved.reasonRequiredAfterDays) || 0)
+        : 2,
+    noticeMode:
+      saved?.noticeMode === "none" ||
+      saved?.noticeMode === "fixed" ||
+      saved?.noticeMode === "by_duration"
+        ? saved.noticeMode
+        : "by_duration",
+    noticeThresholdDays:
+      saved?.noticeThresholdDays !== null && saved?.noticeThresholdDays !== undefined
+        ? Math.max(0, Number(saved.noticeThresholdDays) || 0)
+        : 6,
+    noticeDaysNormal:
+      saved?.noticeDaysNormal !== null && saved?.noticeDaysNormal !== undefined
+        ? Math.max(0, Number(saved.noticeDaysNormal) || 0)
+        : 2,
+    noticeDaysLong:
+      saved?.noticeDaysLong !== null && saved?.noticeDaysLong !== undefined
+        ? Math.max(0, Number(saved.noticeDaysLong) || 0)
+        : 7,
+    noticeAction: saved?.noticeAction === "block" ? "block" : "warn",
+    noticeMessageTemplate:
+      saved?.noticeMessageTemplate && String(saved.noticeMessageTemplate).trim()
+        ? String(saved.noticeMessageTemplate).trim()
+        : null,
+  };
+}
+
+/**
+ * Evaluates whether Reason is mandatory for the given usagePolicy and calculated duration.
+ */
+export function evaluateReasonRequirement({ usagePolicy, calculatedDays = 0, leaveType = "" }) {
+  const mode = usagePolicy?.reasonMode || "optional";
+  const threshold = Math.max(0, Number(usagePolicy?.reasonRequiredAfterDays ?? 2) || 0);
+  const numericDays = Number(calculatedDays) || 0;
+  const label = leaveType ? `${leaveType} requests` : "leaves";
+
+  if (mode === "always_required") {
+    return {
+      required: true,
+      mode,
+      thresholdDays: null,
+      message: `Reason is required for ${label}.`,
+    };
+  }
+
+  if (mode === "above_days") {
+    const required = numericDays > threshold;
+    return {
+      required,
+      mode,
+      thresholdDays: threshold,
+      message: required
+        ? `Reason is mandatory for ${label} exceeding ${threshold} day(s).`
+        : `Reason is optional up to ${threshold} day(s).`,
+    };
+  }
+
+  return {
+    required: false,
+    mode: "optional",
+    thresholdDays: null,
+    message: "Reason is optional.",
   };
 }
 
@@ -418,6 +525,7 @@ function mapBalanceRow(row) {
     allocatedQuota: Number(row.allocated_quota ?? 0),
     carryForward: Number(row.carry_forward ?? 0),
     availed: Number(row.availed ?? 0),
+    lwpTaken: Number(row.lwp_taken ?? 0),
     closingBalance: Number(row.closing_balance ?? 0),
     isEligible: Boolean(row.is_eligible),
     isOverridden: Boolean(row.is_overridden),
@@ -428,32 +536,172 @@ function mapBalanceRow(row) {
   };
 }
 
+/**
+ * Lists recorded LWP occurrences (both direct Unpaid leaves and overflow LWP splits)
+ * with employee names, date ranges, units/days, source classification, and totals.
+ */
+export async function listLwpRecords({
+  year = null,
+  userId = null,
+  leaveType = null,
+} = {}) {
+  const conditions = [];
+  const params = [];
+
+  if (year !== null && year !== undefined && Number(year) > 0) {
+    conditions.push("lwp.year = ?");
+    params.push(Number(year));
+  }
+  if (userId !== null && userId !== undefined && Number(userId) > 0) {
+    conditions.push("lwp.user_id = ?");
+    params.push(Number(userId));
+  }
+  if (leaveType && String(leaveType).trim() && String(leaveType).trim() !== "all") {
+    conditions.push("LOWER(lwp.leave_type) = LOWER(?)");
+    params.push(String(leaveType).trim());
+  }
+
+  const whereSql = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+
+  const [rows] = await db.execute(
+    `
+      SELECT
+        lwp.id,
+        lwp.user_id,
+        lwp.leave_request_id,
+        lwp.leave_type_record_id,
+        lwp.leave_type,
+        lwp.year,
+        DATE_FORMAT(lwp.start_date, '%Y-%m-%d') AS start_date,
+        DATE_FORMAT(lwp.end_date, '%Y-%m-%d') AS end_date,
+        lwp.leave_unit,
+        lwp.lwp_days,
+        lwp.lwp_units,
+        lwp.lwp_source,
+        lwp.reason,
+        lwp.notes,
+        lwp.approved_by,
+        lwp.approved_at,
+        lwp.created_at,
+        u.first_name AS user_first_name,
+        u.last_name AS user_last_name,
+        u.email AS user_email,
+        au.first_name AS approver_first_name,
+        au.last_name AS approver_last_name,
+        au.email AS approver_email
+      FROM leave_lwp_records lwp
+      LEFT JOIN users u ON u.id = lwp.user_id
+      LEFT JOIN users au ON au.id = lwp.approved_by
+      ${whereSql}
+      ORDER BY lwp.start_date DESC, lwp.id DESC
+    `,
+    params
+  );
+
+  let totalDays = 0;
+  let totalUnits = 0;
+
+  const items = rows.map((r) => {
+    const lwpDays = Number(r.lwp_days ?? 0);
+    const lwpUnits = Number(r.lwp_units ?? 0);
+    totalDays = roundAmount(totalDays + lwpDays);
+    totalUnits = roundAmount(totalUnits + lwpUnits);
+
+    const userName =
+      [r.user_first_name, r.user_last_name].filter(Boolean).join(" ").trim() ||
+      r.user_email ||
+      `User #${r.user_id}`;
+    const approvedByName = r.approved_by
+      ? [r.approver_first_name, r.approver_last_name].filter(Boolean).join(" ").trim() ||
+        r.approver_email ||
+        `User #${r.approved_by}`
+      : null;
+
+    return {
+      id: Number(r.id),
+      userId: Number(r.user_id),
+      userName,
+      userEmail: r.user_email || "",
+      leaveRequestId: Number(r.leave_request_id),
+      leaveTypeRecordId: r.leave_type_record_id ? Number(r.leave_type_record_id) : null,
+      leaveType: r.leave_type,
+      year: Number(r.year),
+      startDate: r.start_date,
+      endDate: r.end_date,
+      leaveUnit: r.leave_unit || "days",
+      lwpDays,
+      lwpUnits,
+      lwpSource: r.lwp_source || "balance_exhausted",
+      reason: r.reason || "",
+      notes: r.notes || "",
+      approvedBy: r.approved_by ? Number(r.approved_by) : null,
+      approvedByName,
+      approvedAt: r.approved_at,
+      createdAt: r.created_at,
+    };
+  });
+
+  return {
+    items,
+    totalCount: items.length,
+    totalDays,
+    totalUnits,
+  };
+}
+
 export async function getAllocationOverview({ year = new Date().getFullYear() } = {}) {
   const targetYear = Number(year) || new Date().getFullYear();
 
-  const [leaveTypes, eligibilityRules, usagePolicies, users, balanceResult] = await Promise.all([
-    getLeaveTypesCatalog(),
-    getEligibilityRules(),
-    getUsagePolicies(),
-    loadActiveUsersWithProfiles(),
-    db.execute(
-      `
-        SELECT *
-        FROM user_leave_balances
-        WHERE year = ?
-        ORDER BY user_id ASC, leave_type ASC
-      `,
-      [targetYear]
-    ),
-  ]);
+  const [leaveTypes, eligibilityRules, usagePolicies, users, balanceResult, lwpData] =
+    await Promise.all([
+      getLeaveTypesCatalog(),
+      getEligibilityRules(),
+      getUsagePolicies(),
+      loadActiveUsersWithProfiles(),
+      db.execute(
+        `
+          SELECT *
+          FROM user_leave_balances
+          WHERE year = ?
+          ORDER BY user_id ASC, leave_type ASC
+        `,
+        [targetYear]
+      ),
+      listLwpRecords({ year: targetYear }),
+    ]);
+
+  const lwpByUserAndType = new Map();
+  const lwpSummaryByUser = {};
+  for (const rec of lwpData.items) {
+    const pairKey = `${rec.userId}::${String(rec.leaveType || "").trim().toLowerCase()}`;
+    const curPair = lwpByUserAndType.get(pairKey) || { units: 0, days: 0, count: 0 };
+    curPair.units = roundAmount(curPair.units + rec.lwpUnits);
+    curPair.days = roundAmount(curPair.days + rec.lwpDays);
+    curPair.count += 1;
+    lwpByUserAndType.set(pairKey, curPair);
+
+    const uidKey = String(rec.userId);
+    if (!lwpSummaryByUser[uidKey]) {
+      lwpSummaryByUser[uidKey] = { totalDays: 0, count: 0 };
+    }
+    lwpSummaryByUser[uidKey].totalDays = roundAmount(
+      lwpSummaryByUser[uidKey].totalDays + rec.lwpDays
+    );
+    lwpSummaryByUser[uidKey].count += 1;
+  }
 
   const balanceRows = (balanceResult[0] || []).map(mapBalanceRow);
   const userMap = new Map(users.map((u) => [u.id, u]));
 
   const enrichedBalances = balanceRows.map((row) => {
     const user = userMap.get(row.userId);
+    const pairKey = `${row.userId}::${String(row.leaveType || "").trim().toLowerCase()}`;
+    const lwpStats = lwpByUserAndType.get(pairKey);
     return {
       ...row,
+      lwpTaken: lwpStats ? lwpStats.units : row.lwpTaken,
+      lwpDays: lwpStats ? lwpStats.days : row.lwpTaken,
+      lwpCount: lwpStats ? lwpStats.count : 0,
       userName: user?.fullName || `User #${row.userId}`,
       userEmail: user?.email || "",
     };
@@ -492,6 +740,8 @@ export async function getAllocationOverview({ year = new Date().getFullYear() } 
       values: u.values,
     })),
     balances: enrichedBalances,
+    lwpRecords: lwpData.items,
+    lwpSummaryByUser,
   };
 }
 
@@ -504,6 +754,8 @@ export async function initializeUserBalances({
   effectiveMonth = "January",
   userIds = null,
   leaveTypesFilter = null,
+  includeSpecial = false,
+  includeUnpaid = false,
   overwriteExisting = false,
   syncIneligible = true,
   actorUserId = null,
@@ -535,7 +787,11 @@ export async function initializeUserBalances({
     : allUsers;
   const targetCatalog = typeFilterSet
     ? catalog.filter((lt) => typeFilterSet.has(lt.leaveType.toLowerCase()))
-    : catalog;
+    : catalog.filter(
+        (lt) =>
+          (includeSpecial || lt.leaveCategory !== "special") &&
+          (includeUnpaid || lt.payType !== "unpaid")
+      );
 
   const existingMap = new Map();
   for (const r of existingResult[0] || []) {
@@ -917,7 +1173,7 @@ export async function getMyLeaveBalances({
       : now.getMonth() + 1;
   const targetYm = `${targetYear}-${String(targetMonth).padStart(2, "0")}`;
 
-  const [catalog, rules, usagePolicies, existingResult] = await Promise.all([
+  const [catalog, rules, usagePolicies, existingResult, lwpData] = await Promise.all([
     getLeaveTypesCatalog(),
     getEligibilityRules(),
     getUsagePolicies(),
@@ -925,10 +1181,19 @@ export async function getMyLeaveBalances({
       `SELECT * FROM user_leave_balances WHERE user_id = ? AND year = ?`,
       [applicant.id, targetYear]
     ),
+    listLwpRecords({ year: targetYear, userId: applicant.id }),
   ]);
 
+  const lwpByType = new Map();
+  for (const rec of lwpData.items) {
+    const key = String(rec.leaveType || "").trim().toLowerCase();
+    lwpByType.set(key, roundAmount((lwpByType.get(key) || 0) + rec.lwpUnits));
+  }
+
   const hasMonthlyAllowanceType = catalog.some(
-    (lt) => findUsagePolicyForType(usagePolicies, lt).quotaResetMode === "monthly_allowance"
+    (lt) =>
+      lt.payType !== "unpaid" &&
+      findUsagePolicyForType(usagePolicies, lt).quotaResetMode === "monthly_allowance"
   );
   const monthlyUsedMap = hasMonthlyAllowanceType
     ? await loadUserMonthlyPaidUnitsForMonth(applicant.id, targetYm)
@@ -947,6 +1212,7 @@ export async function getMyLeaveBalances({
     const usagePolicy = findUsagePolicyForType(usagePolicies, lt);
     const ruleEligible = isApplicantEligibleForLeaveType(rule, applicant);
     const alloc = existingByType.get(lt.leaveType.toLowerCase()) || null;
+    const isUnpaid = lt.payType === "unpaid";
 
     // Respect explicit admin override on user row; otherwise follow dynamic eligibility rule
     const effectiveEligible = alloc
@@ -960,8 +1226,11 @@ export async function getMyLeaveBalances({
     let allocatedQuota = alloc ? alloc.allocatedQuota : lt.balance;
     let closingBalance = alloc ? alloc.closingBalance : lt.balance;
     let availed = alloc?.availed ?? 0;
-    const isUnlimited = Number(allocatedQuota) < 0;
-    const isMonthlyAllowance = !isUnlimited && usagePolicy.quotaResetMode === "monthly_allowance";
+    const lwpTaken =
+      lwpByType.get(lt.leaveType.toLowerCase()) ?? alloc?.lwpTaken ?? 0;
+    const isUnlimited = isUnpaid || Number(allocatedQuota) < 0;
+    const isMonthlyAllowance =
+      !isUnlimited && !isUnpaid && usagePolicy.quotaResetMode === "monthly_allowance";
 
     if (isMonthlyAllowance) {
       const monthCap =
@@ -976,12 +1245,16 @@ export async function getMyLeaveBalances({
     available.push({
       leaveTypeRecordId: lt.recordId,
       leaveType: lt.leaveType,
+      leaveCategory: lt.leaveCategory || "regular",
+      payType: lt.payType || "paid",
       leaveUnit: alloc?.leaveUnit || lt.leaveUnit || "days",
       year: targetYear,
       month: targetMonth,
       allocatedQuota,
       carryForward: alloc?.carryForward ?? 0,
       availed,
+      lwpTaken,
+      totalLwpDays: lwpData.totalDays,
       closingBalance,
       isUnlimited,
       isMonthlyAllowance,

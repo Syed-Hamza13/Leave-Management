@@ -16,6 +16,7 @@ import { useToast } from "../../components/ui/ToastContext.js";
 import useAsyncData from "../../hooks/useAsyncData.js";
 import useColumnPreferences from "../../hooks/useColumnPreferences.js";
 import useMutation from "../../hooks/useMutation.js";
+import { formatDateDDMMYYYY } from "../../lib/dates.js";
 import { PERMISSIONS } from "../../lib/permissions.js";
 import { errorMessage } from "../../services/errors.js";
 import { records as recordsApi, tables as tablesApi } from "../../services/resources.js";
@@ -236,7 +237,7 @@ export default function RecordsPage() {
       sortable: true,
       render: (row) => (
         <span className="whitespace-nowrap text-xs text-ink-muted">
-          {row.createdAt ? String(row.createdAt).slice(0, 10) : "—"}
+          {formatDateDDMMYYYY(row.createdAt)}
         </span>
       ),
     });
