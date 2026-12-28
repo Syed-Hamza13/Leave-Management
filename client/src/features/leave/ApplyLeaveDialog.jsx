@@ -74,9 +74,7 @@ export default function ApplyLeaveDialog({ open, onClose, onSaved }) {
     () =>
       eligibleTypes.map((item) => ({
         value: item.leaveType,
-        label: item.isUnlimited
-          ? `${item.leaveType} (Unlimited)`
-          : `${item.leaveType} (${formatBalNum(item.closingBalance)} ${item.leaveUnit || "Days"} left)`,
+        label: item.leaveType,
       })),
     [eligibleTypes]
   );
@@ -111,7 +109,6 @@ export default function ApplyLeaveDialog({ open, onClose, onSaved }) {
   const {
     data: previewRes,
     error: previewErrorRaw,
-    loading: previewLoadingRaw,
   } = useAsyncData(previewKey, () =>
     canPreview
       ? leaveApi.preview({
@@ -124,7 +121,6 @@ export default function ApplyLeaveDialog({ open, onClose, onSaved }) {
       : Promise.resolve(null)
   );
   const preview = canPreview ? (previewRes?.data ?? null) : null;
-  const previewLoading = canPreview && previewLoadingRaw;
   const previewError = canPreview ? previewErrorRaw : null;
 
   async function handleSubmit(e) {
@@ -268,109 +264,44 @@ export default function ApplyLeaveDialog({ open, onClose, onSaved }) {
           onChange={(e) => setReason(e.target.value)}
         />
 
-        {/* Dynamic Calculation & Rule Routing Preview Card */}
-        <div className="rounded-lg border border-slate-200 bg-slate-50 p-4 space-y-3">
-          <div className="flex items-center justify-between border-b border-slate-200 pb-2">
-            <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-700">
-              Live Policy & Routing Evaluation
-            </h4>
-            {previewLoading && <Spinner size="sm" />}
+        {previewError && (
+          <div className="rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700 font-medium">
+            {errorMessage(previewError, "Could not evaluate leave request.")}
           </div>
+        )}
 
-          {previewError ? (
-            <p className="text-xs text-rose-600 font-medium">
-              {errorMessage(previewError, "Could not evaluate leave calculation.")}
-            </p>
-          ) : preview ? (
-            <div className="space-y-2 text-xs">
-              {/* Duration and Sandwich Details */}
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <span className="font-semibold text-slate-800">Calculated Leave Duration: </span>
-                  <span className="font-bold text-indigo-700 text-sm">
-                    {preview.duration.calculatedDays} {preview.duration.calculatedDays === 1 ? "Day" : "Days"}
-                  </span>
-                  <span className="text-slate-500 ml-1">
-                    ({preview.duration.totalCalendarDays} calendar days, {preview.duration.workingDaysCount} working days)
-                  </span>
-                </div>
+        {preview && preview.notice && !preview.notice.isValid && (
+          <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800">
+            {preview.notice.message}
+          </div>
+        )}
 
-                {preview.duration.isSandwiched ? (
-                  <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-amber-100 text-amber-800">
-                    Sandwich Rule Applied (Intervening weekly off counted)
-                  </span>
-                ) : (
-                  preview.duration.weeklyOffCount > 0 && (
-                    <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-emerald-100 text-emerald-800">
-                      Weekly Off Excluded ({preview.duration.weeklyOffCount} day exempt)
-                    </span>
-                  )
-                )}
-              </div>
+        {preview && preview.balance?.hasBalance === false && preview.balance?.message && (
+          <div className="rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700">
+            {preview.balance.message}
+          </div>
+        )}
 
-              {/* Notice Period Check */}
-              <div
-                className={`p-2 rounded text-xs font-medium ${
-                  preview.notice.isValid
-                    ? "bg-emerald-50 text-emerald-800 border border-emerald-200"
-                    : "bg-amber-50 text-amber-800 border border-amber-200"
-                }`}
-              >
-                {preview.notice.message}
-              </div>
-
-              {/* Dynamic Approval Routing */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-2 pt-1 border-t border-slate-200">
-                <div>
-                  <span className="text-slate-500">Routing Policy: </span>
-                  <span className="font-medium text-slate-800">
-                    {preview.matchedRule?.name || "Standard Rule"}
-                  </span>
-                </div>
-
-                <div>
-                  <span className="text-slate-500">Approver: </span>
-                  <span className="font-semibold text-slate-900">
-                    {preview.approval?.approverLabel || "Pending Assignment"}
-                  </span>
-                </div>
-              </div>
-
-              {preview.balance?.hasLwpOverflow && (
-                <div className="rounded-md border border-amber-300 bg-amber-50 p-2.5 space-y-1.5">
-                  <div className="text-xs font-semibold text-amber-900">
-                    Automatic Split: Paid + Leave Without Pay (LWP)
-                  </div>
-                  <div className="flex flex-wrap gap-3 text-xs">
-                    <span className="inline-flex items-center rounded bg-emerald-100 px-2 py-0.5 font-semibold text-emerald-800">
-                      Paid ({leaveType}): {formatBalNum(preview.balance.paidUnits)}{" "}
-                      {preview.balance.leaveUnit || "days"}
-                    </span>
-                    <span className="inline-flex items-center rounded bg-amber-200 px-2 py-0.5 font-semibold text-amber-900">
-                      LWP: {formatBalNum(preview.balance.lwpUnits)}{" "}
-                      {preview.balance.leaveUnit || "days"}
-                    </span>
-                  </div>
-                </div>
-              )}
-
-              {preview.balance?.message && (
-                <div
-                  className={`pt-1 ${
-                    preview.balance.hasBalance === false
-                      ? "text-rose-700 font-medium"
-                      : preview.balance.hasLwpOverflow
-                        ? "text-amber-900"
-                        : "text-slate-600"
-                  }`}
-                >
-                  <span className="font-medium">Balance Status: </span>
-                  {preview.balance.message}
-                </div>
-              )}
+        {preview && preview.balance?.hasLwpOverflow && (
+          <div className="rounded-md border border-amber-300 bg-amber-50 p-3 space-y-1.5 text-xs">
+            <div className="font-semibold text-amber-900">
+              Automatic Split: Paid + Leave Without Pay (LWP)
             </div>
-          ) : null}
-        </div>
+            <div className="flex flex-wrap gap-2">
+              <span className="inline-flex items-center rounded bg-emerald-100 px-2 py-0.5 font-semibold text-emerald-800">
+                Paid ({leaveType}): {formatBalNum(preview.balance.paidUnits)}{" "}
+                {preview.balance.leaveUnit || "days"}
+              </span>
+              <span className="inline-flex items-center rounded bg-amber-200 px-2 py-0.5 font-semibold text-amber-900">
+                LWP: {formatBalNum(preview.balance.lwpUnits)}{" "}
+                {preview.balance.leaveUnit || "days"}
+              </span>
+            </div>
+            {preview.balance?.message && (
+              <p className="text-amber-900">{preview.balance.message}</p>
+            )}
+          </div>
+        )}
 
         <div className="flex justify-end gap-3 pt-2">
           <Button type="button" variant="outline" onClick={onClose} disabled={submitting}>

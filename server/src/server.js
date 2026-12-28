@@ -1,11 +1,16 @@
 import "dotenv/config";
 
 import { env } from "./config/env.js";
+import { checkDatabaseConnection } from "./config/database.js";
 import { connectRedis } from "./config/redis.js";
 import { createApp } from "./app.js";
 
 async function startServer() {
   try {
+    console.log("🔄 Database connecting...");
+    await checkDatabaseConnection();
+    console.log("✅ Database connected");
+
     await connectRedis();
 
     const app = createApp();
@@ -18,6 +23,7 @@ async function startServer() {
       console.log(`Environment : ${env.NODE_ENV}`);
       console.log(`Server      : http://${env.HOST}:${env.PORT}`);
       console.log(`Frontend    : ${env.FRONTEND_URL}`);
+      console.log("Database    : connected");
       console.log("Redis       : connected");
       console.log("======================================");
       console.log("");
