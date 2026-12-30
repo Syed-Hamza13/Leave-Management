@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 
 import Badge from "../../components/ui/Badge.jsx";
 import Button from "../../components/ui/Button.jsx";
@@ -18,6 +18,7 @@ import { leave as leaveApi } from "../../services/resources.js";
 import { usePermissions } from "../permissions/PermissionsContext.js";
 
 import AdjustBalanceDialog from "./AdjustBalanceDialog.jsx";
+import CarryForwardTab from "./CarryForwardTab.jsx";
 import EligibilityRuleDialog from "./EligibilityRuleDialog.jsx";
 import InitializeBalancesDialog from "./InitializeBalancesDialog.jsx";
 import LwpHistoryModal from "./LwpHistoryModal.jsx";
@@ -58,16 +59,50 @@ function summarizeConditions(rule) {
 export default function LeaveAllocationsPage() {
   const toast = useToast();
   const { can } = usePermissions();
+  const [searchParams, setSearchParams] = useSearchParams();
 
   const canManage =
     can(PERMISSIONS.SETTINGS_MANAGE) ||
     can(PERMISSIONS.TABLES_MANAGE) ||
     can(PERMISSIONS.FORMS_MANAGE) ||
     can(PERMISSIONS.ORGANIZATION_MANAGE);
+  const isSuperAdmin = can(PERMISSIONS.SETTINGS_MANAGE);
 
   const currentYear = new Date().getFullYear();
-  const [year, setYear] = useState(currentYear);
-  const [activeTab, setActiveTab] = useState("balances");
+  const urlTab = searchParams.get("tab");
+  const urlYear = Number(searchParams.get("year"));
+  const activeTab = ["balances", "lwp", "eligibility", "carry-forward"].includes(urlTab)
+    ? urlTab
+    : "balances";
+
+  const [selectedYear, setSelectedYear] = useState(currentYear);
+  const year =
+    Number.isFinite(urlYear) && urlYear >= 2020 ? urlYear : selectedYear;
+
+  function setActiveTab(nextTab) {
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        next.set("tab", nextTab);
+        return next;
+      },
+      { replace: true }
+    );
+  }
+
+  function setYear(nextYear) {
+    setSelectedYear(nextYear);
+    if (searchParams.has("year")) {
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          next.set("year", String(nextYear));
+          return next;
+        },
+        { replace: true }
+      );
+    }
+  }
 
   const [search, setSearch] = useState("");
   const [userFilter, setUserFilter] = useState("all");
@@ -655,6 +690,20 @@ export default function LeaveAllocationsPage() {
           >
             Eligibility & Usage Rules ({leaveTypes.length})
           </button>
+
+          {canManage && (
+            <button
+              type="button"
+              className={`pb-2 text-sm font-semibold transition-colors border-b-2 ${
+                activeTab === "carry-forward"
+                  ? "border-indigo-600 text-indigo-600"
+                  : "border-transparent text-slate-500 hover:text-slate-700"
+              }`}
+              onClick={() => setActiveTab("carry-forward")}
+            >
+              Year-End Carry Forward
+            </button>
+          )}
         </nav>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -668,8 +717,8 @@ export default function LeaveAllocationsPage() {
             />
           </div>
 
-          <Link to={`/leave/calendar?year=${year}`}>
-            <Button variant="secondary">Calendar &amp; Report</Button>
+          <Link to={`/leave/requests?tab=team&year=${year}`}>
+            <Button variant="secondary">Team Calendar &amp; Report</Button>
           </Link>
 
           {canManage && (
@@ -842,6 +891,24 @@ export default function LeaveAllocationsPage() {
             />
           )}
         </div>
+      ) : activeTab === "carry-forward" ? (
+        <CarryForwardTab
+          key={
+            urlTab === "carry-forward" && Number.isFinite(urlYear) && urlYear >= 2021
+              ? urlYear
+              : year + 1
+          }
+          defaultToYear={
+            urlTab === "carry-forward" && Number.isFinite(urlYear) && urlYear >= 2021
+              ? urlYear
+              : year + 1
+          }
+          isSuperAdmin={isSuperAdmin}
+          onExecuted={(executedToYear) => {
+            setYear(executedToYear);
+            reload();
+          }}
+        />
       ) : (
         <div className="flex-1 min-h-0 overflow-y-auto space-y-4 pr-1 pb-4">
           <div className="rounded-lg bg-indigo-50 border border-indigo-200 px-4 py-3 text-sm text-indigo-900">
@@ -993,6 +1060,26 @@ export default function LeaveAllocationsPage() {
                         >
                           {noticeLabel}
                         </Badge>
+                        <Badge tone={usagePolicy.sandwichEnabled !== false ? "info" : "neutral"}>
+                          {usagePolicy.sandwichEnabled !== false
+                            ? "Sandwich: Follows Global"
+                            : "Sandwich: Exempt"}
+                        </Badge>
+                        {!isUnpaid && lt.carryForward && (
+                          <Badge tone="success">
+                            {usagePolicy.maxCarryForward != null
+                              ? `Max CF: ${formatNumber(usagePolicy.maxCarryForward)}`
+                              : "CF: Unlimited"}
+                            {usagePolicy.maxAccumulationCap != null
+                              ? ` · Cap: ${formatNumber(usagePolicy.maxAccumulationCap)}`
+                              : ""}
+                          </Badge>
+                        )}
+                        {usagePolicy.scheduledPolicy?.effectiveFromYear && (
+                          <Badge tone="warning">
+                            Scheduled ({usagePolicy.scheduledPolicy.effectiveFromYear}+)
+                          </Badge>
+                        )}
                       </div>
                     </div>
 

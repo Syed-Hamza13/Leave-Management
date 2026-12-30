@@ -10,6 +10,7 @@ import { badRequest } from "../../lib/appError.js";
 export const DEFAULT_CALCULATION_CONFIG = {
   workingDaysPerWeek: 6, // 6-day working week (Monday - Saturday)
   weeklyOffDays: [0], // 0 = Sunday
+  applySandwichRule: true,
   sandwichThresholdDays: 7, // If duration <= 7, sandwiched weekly off/holidays are NOT counted. If >= 8, they ARE counted.
   leastCountDays: 0.5, // Minimum unit for general leave (half day)
   shortLeaveHours: 2, // Short leave duration
@@ -103,10 +104,9 @@ export function calculateLeaveDuration({
   const totalCalendarDays = breakdown.length;
 
   // Sandwich rule check:
-  // Policy: "Sandwiched Sundays/holidays in leave up to seven days will not to be counted.
-  // (Sandwiched leave will be counted for leave for 8 days or above)."
-  const threshold = cfg.sandwichThresholdDays || 7;
-  const isSandwiched = totalCalendarDays > threshold;
+  // Only applied when enabled globally & for the leave type and duration exceeds threshold (e.g. > 7 days).
+  const threshold = Number(cfg.sandwichThresholdDays) || 7;
+  const isSandwiched = Boolean(cfg.applySandwichRule !== false) && totalCalendarDays > threshold;
 
   let calculatedDays = 0;
   let sandwichedDaysCount = 0;

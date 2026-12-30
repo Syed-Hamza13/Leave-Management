@@ -11,6 +11,7 @@ import {
   getLeaveTypesCatalog,
   getUsagePolicies,
   isApplicantEligibleForLeaveType,
+  resolveEffectiveUsagePolicy,
   resolveMonthlyCapForMonth,
   roundAmount,
 } from "./leave.allocation.service.js";
@@ -254,7 +255,8 @@ export async function checkLeaveBalance({
   const rule = lt
     ? findEligibilityRuleForType(rules, lt)
     : findEligibilityRuleForType(rules, normalizedType);
-  const usagePolicy = findUsagePolicyForType(usagePolicies, lt || normalizedType);
+  const rawUsagePolicy = findUsagePolicyForType(usagePolicies, lt || normalizedType);
+  const usagePolicy = resolveEffectiveUsagePolicy(rawUsagePolicy, currentYear);
 
   let effectiveEligible = true;
   if (alloc && alloc.is_overridden) {

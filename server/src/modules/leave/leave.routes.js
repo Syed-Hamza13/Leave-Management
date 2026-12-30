@@ -29,6 +29,9 @@ import {
   previewEligibilityHandler,
   getUsagePoliciesHandler,
   saveUsagePoliciesHandler,
+  getCarryForwardStatusHandler,
+  previewCarryForwardHandler,
+  executeCarryForwardHandler,
 } from "./leave.controller.js";
 
 const MANAGE = [
@@ -78,6 +81,15 @@ export function createLeaveRoutes() {
   router.post("/eligibility/preview", requirePermission(MANAGE), previewEligibilityHandler);
   router.get("/usage-policies", requirePermission(MANAGE), getUsagePoliciesHandler);
   router.post("/usage-policies", requirePermission(MANAGE), saveUsagePoliciesHandler);
+
+  // Year-End Carry Forward Review, Limits & Execution (Super Admin)
+  router.get("/carry-forward/status", requirePermission(MANAGE), getCarryForwardStatusHandler);
+  router.get("/carry-forward/preview", requirePermission(MANAGE), previewCarryForwardHandler);
+  router.post(
+    "/carry-forward/execute",
+    requirePermission([PERMISSIONS.SETTINGS_MANAGE]),
+    executeCarryForwardHandler
+  );
 
   return router;
 }

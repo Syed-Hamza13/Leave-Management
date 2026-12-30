@@ -133,6 +133,20 @@ export const leaveSettingsSchema = z.object({
     .min(1, "Approval notification message cannot be empty.")
     .max(1000, "Approval notification message must not exceed 1000 characters.")
     .optional(),
+  sandwichRuleEnabled: z.boolean().optional(),
+  sandwichThresholdDays: z.coerce.number().int().min(1).max(60).optional(),
+  scheduledSandwichRule: z
+    .object({
+      effectiveFromYear: z.coerce.number().int().min(2020).max(2100),
+      enabled: z.boolean(),
+      thresholdDays: z.coerce.number().int().min(1).max(60).default(7),
+    })
+    .nullable()
+    .optional(),
+  carryForwardExecutionMode: z
+    .enum(["notify_admin_approval", "automatic"])
+    .optional(),
+  carryForwardReminderEnabled: z.boolean().optional(),
 });
 
 export const initializeBalancesSchema = z.object({
@@ -193,6 +207,23 @@ export const previewEligibilitySchema = z.object({
   conditions: z.array(z.any()).default([]),
 });
 
+const usagePolicyCoreFields = {
+  usageCapMode: z.enum(["full_balance", "monthly_limit"]).default("full_balance"),
+  quotaResetMode: z.enum(["annual_pool", "monthly_allowance"]).default("annual_pool"),
+  overflowPolicy: z.enum(["block", "convert_to_lwp"]).default("block"),
+  sandwichEnabled: z.boolean().optional().default(true),
+  maxCarryForward: z.coerce.number().min(0).max(3650).nullable().optional(),
+  maxAccumulationCap: z.coerce.number().min(0).max(3650).nullable().optional(),
+  reasonMode: z.enum(["optional", "always_required", "above_days"]).default("optional"),
+  reasonRequiredAfterDays: z.coerce.number().min(0).max(365).nullable().optional(),
+  noticeMode: z.enum(["none", "fixed", "by_duration"]).default("by_duration"),
+  noticeThresholdDays: z.coerce.number().min(0).max(365).nullable().optional(),
+  noticeDaysNormal: z.coerce.number().min(0).max(365).nullable().optional(),
+  noticeDaysLong: z.coerce.number().min(0).max(365).nullable().optional(),
+  noticeAction: z.enum(["warn", "block"]).default("warn"),
+  noticeMessageTemplate: z.string().trim().max(300).nullable().optional(),
+};
+
 export const saveUsagePoliciesSchema = z.object({
   policies: z.array(
     z.object({
@@ -200,21 +231,36 @@ export const saveUsagePoliciesSchema = z.object({
       leaveTypeRecordId: z.coerce.number().int().positive().nullable().optional(),
       leaveCategory: z.enum(["regular", "special"]).optional(),
       payType: z.enum(["paid", "unpaid"]).optional(),
-      usageCapMode: z
-        .enum(["full_balance", "monthly_limit"])
-        .default("full_balance"),
-      quotaResetMode: z.enum(["annual_pool", "monthly_allowance"]).default("annual_pool"),
-      overflowPolicy: z.enum(["block", "convert_to_lwp"]).default("block"),
-      reasonMode: z.enum(["optional", "always_required", "above_days"]).default("optional"),
-      reasonRequiredAfterDays: z.coerce.number().min(0).max(365).nullable().optional(),
-      noticeMode: z.enum(["none", "fixed", "by_duration"]).default("by_duration"),
-      noticeThresholdDays: z.coerce.number().min(0).max(365).nullable().optional(),
-      noticeDaysNormal: z.coerce.number().min(0).max(365).nullable().optional(),
-      noticeDaysLong: z.coerce.number().min(0).max(365).nullable().optional(),
-      noticeAction: z.enum(["warn", "block"]).default("warn"),
-      noticeMessageTemplate: z.string().trim().max(300).nullable().optional(),
+      ...usagePolicyCoreFields,
+      scheduledPolicy: z
+        .object({
+          effectiveFromYear: z.coerce.number().int().min(2020).max(2100),
+          ...usagePolicyCoreFields,
+        })
+        .partial()
+        .extend({
+          effectiveFromYear: z.coerce.number().int().min(2020).max(2100),
+        })
+        .nullable()
+        .optional(),
     })
   ),
+});
+
+export const carryForwardExecuteSchema = z.object({
+  fromYear: z.coerce.number().int().min(2020).max(2100),
+  toYear: z.coerce.number().int().min(2021).max(2101),
+  notes: z.string().trim().max(500).optional().default(""),
+  overrides: z
+    .array(
+      z.object({
+        userId: z.coerce.number().int().positive(),
+        leaveType: z.string().trim().min(1).max(160),
+        carriedForward: z.coerce.number().min(0).max(3650),
+      })
+    )
+    .optional()
+    .default([]),
 });
 
 

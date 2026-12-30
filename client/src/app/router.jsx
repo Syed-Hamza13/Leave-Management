@@ -29,7 +29,6 @@ import TableDetailPage from "../features/tables/TableDetailPage.jsx";
 import TablesPage from "../features/tables/TablesPage.jsx";
 import UsersPage from "../features/users/UsersPage.jsx";
 import LeaveAllocationsPage from "../features/leave/LeaveAllocationsPage.jsx";
-import LeaveCalendarPage from "../features/leave/LeaveCalendarPage.jsx";
 import LeaveSectionPage from "../features/leave/LeaveSectionPage.jsx";
 import LeaveRequestsPage from "../features/leave/LeaveRequestsPage.jsx";
 import LeaveRulesPage from "../features/leave/LeaveRulesPage.jsx";
@@ -320,23 +319,15 @@ const router = createBrowserRouter([
                   label: "Viewing leave requests",
                   element: <LeaveRequestsPage />,
                   handle: {
-                    title: "Leave requests",
-                    description: "Submit leave applications, track approval workflows, and review subordinate requests.",
+                    title: "Leave requests & calendar",
+                    description:
+                      "View leave balances, monthly calendar, pending approvals, and team reports.",
                   },
                 }),
               },
               {
                 path: "leave/calendar",
-                ...screen({
-                  permission: PERMISSIONS.RECORDS_VIEW,
-                  label: "Viewing leave calendar & monthly report",
-                  element: <LeaveCalendarPage />,
-                  handle: {
-                    title: "Leave Calendar & Monthly Report",
-                    description:
-                      "Inspect month-by-month leave schedules, Paid vs LWP breakdowns, company holidays, and employee-wise summaries.",
-                  },
-                }),
+                element: <Navigate to="/leave/requests" replace />,
               },
               {
                 path: "leave/balances",

@@ -11,6 +11,7 @@ import {
   saveEligibilityRulesSchema,
   previewEligibilitySchema,
   saveUsagePoliciesSchema,
+  carryForwardExecuteSchema,
 } from "./leave.validation.js";
 import {
   previewLeaveRequest,
@@ -42,6 +43,11 @@ import {
   getUsagePolicies,
   saveUsagePolicies,
 } from "./leave.allocation.service.js";
+import {
+  getCarryForwardStatus,
+  previewYearEndCarryForward,
+  executeYearEndCarryForward,
+} from "./leave.carryForward.service.js";
 
 function getActorUserId(req) {
   return req.session?.user?.id ?? null;
@@ -381,6 +387,43 @@ export async function saveUsagePoliciesHandler(req, res, next) {
 
     const saved = await saveUsagePolicies(policies, actorUserId);
     return ok(res, saved);
+  } catch (error) {
+    return next(error);
+  }
+}
+
+export async function getCarryForwardStatusHandler(req, res, next) {
+  try {
+    const toYear = req.query.toYear ? Number(req.query.toYear) : new Date().getFullYear();
+    const fromYear = req.query.fromYear ? Number(req.query.fromYear) : toYear - 1;
+    const result = await getCarryForwardStatus({ fromYear, toYear });
+    return ok(res, result);
+  } catch (error) {
+    return next(error);
+  }
+}
+
+export async function previewCarryForwardHandler(req, res, next) {
+  try {
+    const toYear = req.query.toYear ? Number(req.query.toYear) : new Date().getFullYear();
+    const fromYear = req.query.fromYear ? Number(req.query.fromYear) : toYear - 1;
+    const result = await previewYearEndCarryForward({ fromYear, toYear });
+    return ok(res, result);
+  } catch (error) {
+    return next(error);
+  }
+}
+
+export async function executeCarryForwardHandler(req, res, next) {
+  try {
+    const payload = carryForwardExecuteSchema.parse(req.body || {});
+    const actorUserId = getActorUserId(req);
+    const result = await executeYearEndCarryForward({
+      ...payload,
+      actorUserId,
+      executionMode: "notify_admin_approval",
+    });
+    return ok(res, result);
   } catch (error) {
     return next(error);
   }

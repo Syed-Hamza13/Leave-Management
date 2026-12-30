@@ -1,7 +1,5 @@
-import { useState, useEffect } from "react";
-import { createPortal } from "react-dom";
-import { Link, useSearchParams } from "react-router-dom";
-import Badge from "../../components/ui/Badge.jsx";
+import { useMemo, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import Button from "../../components/ui/Button.jsx";
 import ConfirmDialog from "../../components/ui/ConfirmDialog.jsx";
 import DataTable from "../../components/ui/DataTable.jsx";
@@ -13,89 +11,15 @@ import { useToast } from "../../components/ui/ToastContext.js";
 import useAsyncData from "../../hooks/useAsyncData.js";
 import useMutation from "../../hooks/useMutation.js";
 import { formatDateRangeDDMMYYYY } from "../../lib/dates.js";
+import { PERMISSIONS } from "../../lib/permissions.js";
 import { errorMessage } from "../../services/errors.js";
 import { leave as leaveApi } from "../../services/resources.js";
+import { usePermissions } from "../permissions/PermissionsContext.js";
 import ApplyLeaveDialog from "./ApplyLeaveDialog.jsx";
+import LeaveCalendarSection from "./LeaveCalendarSection.jsx";
 import LeavePayBadges from "./LeavePayBadges.jsx";
+import { FloatingTooltip } from "./LeaveStatusWithTooltip.jsx";
 import LwpHistoryModal from "./LwpHistoryModal.jsx";
-
-/**
- * Reusable floating React Portal tooltip to prevent ANY table boundary clipping or scrollbars.
- */
-function FloatingTooltip({ title, content, align = "right", children }) {
-  const [coords, setCoords] = useState(null);
-
-  function handleMouseEnter(e) {
-    const rect = e.currentTarget.getBoundingClientRect();
-    setCoords({
-      top: rect.top,
-      bottom: rect.bottom,
-      left: rect.left,
-      right: window.innerWidth - rect.right,
-    });
-  }
-
-  function handleMouseLeave() {
-    setCoords(null);
-  }
-
-  useEffect(() => {
-    if (!coords) return undefined;
-    const handleScroll = () => setCoords(null);
-    window.addEventListener("scroll", handleScroll, true);
-    return () => window.removeEventListener("scroll", handleScroll, true);
-  }, [coords]);
-
-  const showBelow = coords && coords.top < 130;
-  const alignLeft = align === "left";
-
-  return (
-    <div
-      className="inline-flex items-center"
-      onMouseEnter={handleMouseEnter}
-      onMouseLeave={handleMouseLeave}
-    >
-      {children}
-
-      {coords &&
-        content &&
-        createPortal(
-          <div
-            style={{
-              position: "fixed",
-              top: showBelow ? coords.bottom + 10 : coords.top - 10,
-              ...(alignLeft
-                ? { left: Math.max(16, coords.left) }
-                : { right: Math.max(16, coords.right) }),
-              transform: showBelow ? "none" : "translateY(-100%)",
-              zIndex: 99999,
-            }}
-            className="pointer-events-none w-72 rounded-xl bg-slate-900/95 backdrop-blur-xs p-3 text-xs text-white shadow-2xl whitespace-pre-line text-center border border-slate-700/80 animate-in fade-in duration-150"
-          >
-            {title && (
-              <div className="font-semibold text-amber-300 text-[11px] mb-1 flex items-center justify-center gap-1">
-                <span>{title}</span>
-              </div>
-            )}
-            <div className="text-slate-200 text-xs leading-relaxed font-normal">
-              {content}
-            </div>
-
-            {showBelow ? (
-              <div
-                className={`absolute bottom-full ${alignLeft ? "left-6" : "right-8"} -mb-px border-4 border-transparent border-b-slate-900/95`}
-              />
-            ) : (
-              <div
-                className={`absolute top-full ${alignLeft ? "left-6" : "right-8"} -mt-px border-4 border-transparent border-t-slate-900/95`}
-              />
-            )}
-          </div>,
-          document.body
-        )}
-    </div>
-  );
-}
 
 /**
  * Disabled Decision Actions rendered with a floating React Portal tooltip.
@@ -133,13 +57,26 @@ function DisabledApprovalActions({ waitingMessage }) {
 
 export default function LeaveRequestsPage() {
   const toast = useToast();
+  const { can } = usePermissions();
   const [searchParams, setSearchParams] = useSearchParams();
-  const activeTab = searchParams.get("tab") === "pending" ? "pending" : "my";
+
+  const canViewTeam =
+    can(PERMISSIONS.SETTINGS_MANAGE) ||
+    can(PERMISSIONS.TABLES_MANAGE) ||
+    can(PERMISSIONS.FORMS_MANAGE) ||
+    can(PERMISSIONS.ORGANIZATION_MANAGE) ||
+    can(PERMISSIONS.USERS_VIEW);
+
+  const rawTab = searchParams.get("tab");
+  const activeTab =
+    rawTab === "pending" ? "pending" : rawTab === "team" && canViewTeam ? "team" : "my";
+
   const setActiveTab = (tab) => {
-    setSearchParams(tab === "pending" ? { tab: "pending" } : {}, { replace: true });
+    setSearchParams(tab === "my" ? {} : { tab }, { replace: true });
   };
   const [applyDialogOpen, setApplyDialogOpen] = useState(false);
   const [lwpModalOpen, setLwpModalOpen] = useState(false);
+  const [calendarRefreshToken, setCalendarRefreshToken] = useState(0);
 
   // Approval / Rejection Action State
   const [reviewDialog, setReviewDialog] = useState(null); // { request, action: 'approve' | 'reject' }
@@ -153,7 +90,7 @@ export default function LeaveRequestsPage() {
     data: myData,
     loading: myLoading,
     reload: reloadMy,
-  } = useAsyncData("leave-my-requests", () => leaveApi.myRequests());
+  } = useAsyncData("leave-my-requests", () => leaveApi.myRequests({ pageSize: 100 }));
 
   const currentYear = new Date().getFullYear();
 
@@ -176,7 +113,11 @@ export default function LeaveRequestsPage() {
     reload: reloadPending,
   } = useAsyncData("leave-pending-approvals", () => leaveApi.pendingApprovals());
 
-  const myRequests = myData?.data?.items ?? [];
+  const myRequests = useMemo(() => myData?.data?.items ?? [], [myData]);
+  const myRequestsById = useMemo(
+    () => new Map(myRequests.map((item) => [Number(item.id), item])),
+    [myRequests]
+  );
   const pendingApprovals = pendingData?.data?.items ?? [];
   const allMyBalances = myBalancesData?.data ?? [];
   const hasUnpaidType = allMyBalances.some((b) => b.payType === "unpaid");
@@ -184,7 +125,8 @@ export default function LeaveRequestsPage() {
     (b) =>
       b.isEligible !== false &&
       b.payType !== "unpaid" &&
-      (b.leaveCategory !== "special" || b.isInitialized || Number(b.availed) > 0)
+      b.leaveCategory !== "special" &&
+      !/\b(maternity|paternity)\b/i.test(String(b.leaveType || ""))
   );
   const myLwp = myLwpData?.data || { items: [], totalCount: 0, totalDays: 0 };
 
@@ -218,6 +160,7 @@ export default function LeaveRequestsPage() {
     reloadMy();
     reloadMyBalances();
     reloadMyLwp();
+    setCalendarRefreshToken((c) => c + 1);
     window.dispatchEvent(new CustomEvent("notifications:refresh"));
   }
 
@@ -234,130 +177,9 @@ export default function LeaveRequestsPage() {
     setCancelTarget(null);
     reloadMy();
     reloadMyBalances();
+    reloadMyLwp();
+    setCalendarRefreshToken((c) => c + 1);
   }
-
-  function getStatusTone(status) {
-    switch (status) {
-      case "Approved":
-        return "success";
-      case "Pending Approval":
-        return "warning";
-      case "Rejected":
-        return "danger";
-      case "Cancelled":
-        return "neutral";
-      default:
-        return "info";
-    }
-  }
-
-  const myColumns = [
-    {
-      key: "leave_type",
-      header: "Leave Type",
-      render: (row) => {
-        const val = row.values || row;
-        return (
-          <div>
-            <span className="font-medium text-slate-900">{val.leave_type}</span>
-            {val.is_emergency ? (
-              <span className="ml-2 inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-red-100 text-red-800">
-                Emergency
-              </span>
-            ) : null}
-          </div>
-        );
-      },
-    },
-    {
-      key: "dates",
-      header: "Dates",
-      render: (row) => {
-        const val = row.values || row;
-        return (
-          <span className="text-sm text-slate-700 whitespace-nowrap">
-            {formatDateRangeDDMMYYYY(val.start_date, val.end_date)}
-          </span>
-        );
-      },
-    },
-    {
-      key: "days",
-      header: "Duration",
-      render: (row) => {
-        const val = row.values || row;
-        return (
-          <div className="text-sm space-y-1">
-            <span className="font-semibold text-slate-800">{val.days} Days</span>
-            {(val.is_unpaid_leave || (val.lwp_converted && Number(val.lwp_units) > 0)) && (
-              <LeavePayBadges
-                leaveType={val.leave_type}
-                paidUnits={val.paid_units}
-                lwpUnits={val.is_unpaid_leave ? val.days : val.lwp_units}
-                leaveUnit={val.leave_unit || "days"}
-                lwpSource={val.lwp_source}
-                notes={val.balance_breakdown_message}
-                isUnpaidLeave={val.is_unpaid_leave}
-                hideWhenPurePaid
-                centered
-              />
-            )}
-            {val.sandwiched_days > 0 ? (
-              <span className="block text-[11px] text-amber-600">
-                (Includes {val.sandwiched_days} sandwiched day)
-              </span>
-            ) : null}
-          </div>
-        );
-      },
-    },
-    {
-      key: "status",
-      header: "Status",
-      render: (row) => {
-        const val = row.values || row;
-        if (val.status === "Pending Approval" && row.statusTooltip) {
-          return (
-            <FloatingTooltip
-              title={row.statusTooltipTitle || "Approval Progress"}
-              content={row.statusTooltip}
-              align="left"
-            >
-              <span className="inline-flex cursor-help items-center gap-1">
-                <Badge tone={getStatusTone(val.status)}>{val.status}</Badge>
-              </span>
-            </FloatingTooltip>
-          );
-        }
-        return <Badge tone={getStatusTone(val.status)}>{val.status}</Badge>;
-      },
-    },
-    {
-      key: "reason",
-      header: "Reason / Notes",
-      render: (row) => {
-        const val = row.values || row;
-        return <span className="text-xs text-slate-600 line-clamp-2">{val.reason || "—"}</span>;
-      },
-    },
-    {
-      key: "actions",
-      header: "",
-      render: (row) => {
-        const val = row.values || row;
-        return val.status === "Pending Approval" ? (
-          <Button
-            size="sm"
-            variant="ghost"
-            className="text-rose-600 hover:text-rose-700 hover:bg-rose-50"
-            onClick={() => setCancelTarget(row)}
-          >
-            Cancel
-          </Button>
-        ) : null;
-      },
-    },
-  ];
 
   const pendingColumns = [
     {
@@ -461,25 +283,25 @@ export default function LeaveRequestsPage() {
   const busy = myLoading || pendingLoading;
 
   return (
-    <div className="p-6 space-y-6">
+    <div className="flex flex-col flex-1 min-h-0 h-full w-full min-w-0 max-w-full overflow-hidden gap-3">
       {/* Header Action Bar with Tabs and Apply Button */}
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 pb-2">
-        <nav className="flex space-x-6">
+      <div className="shrink-0 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 border-b border-slate-200 pb-2">
+        <nav className="flex items-center gap-4 sm:gap-6 overflow-x-auto">
           <button
             type="button"
-            className={`pb-3 text-sm font-semibold transition-colors border-b-2 ${
+            className={`whitespace-nowrap pb-2.5 sm:pb-3 text-xs sm:text-sm font-semibold transition-colors border-b-2 ${
               activeTab === "my"
                 ? "border-indigo-600 text-indigo-600"
                 : "border-transparent text-slate-500 hover:text-slate-700"
             }`}
             onClick={() => setActiveTab("my")}
           >
-            My Applications ({myRequests.length})
+            My Leaves &amp; Calendar
           </button>
 
           <button
             type="button"
-            className={`pb-3 text-sm font-semibold transition-colors border-b-2 flex items-center gap-2 ${
+            className={`whitespace-nowrap pb-2.5 sm:pb-3 text-xs sm:text-sm font-semibold transition-colors border-b-2 flex items-center gap-1.5 sm:gap-2 ${
               activeTab === "pending"
                 ? "border-indigo-600 text-indigo-600"
                 : "border-transparent text-slate-500 hover:text-slate-700"
@@ -488,137 +310,150 @@ export default function LeaveRequestsPage() {
           >
             <span>Pending My Approval</span>
             {pendingApprovals.length > 0 && (
-              <span className="px-2 py-0.5 rounded-full text-xs font-bold bg-amber-500 text-white">
+              <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-500 text-white">
                 {pendingApprovals.length}
               </span>
             )}
           </button>
+
+          {canViewTeam && (
+            <button
+              type="button"
+              className={`whitespace-nowrap pb-2.5 sm:pb-3 text-xs sm:text-sm font-semibold transition-colors border-b-2 ${
+                activeTab === "team"
+                  ? "border-indigo-600 text-indigo-600"
+                  : "border-transparent text-slate-500 hover:text-slate-700"
+              }`}
+              onClick={() => setActiveTab("team")}
+            >
+              Team Calendar &amp; Report
+            </button>
+          )}
         </nav>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <Link to="/leave/calendar">
-            <Button variant="secondary">Calendar &amp; Monthly Report</Button>
-          </Link>
-          <Button variant="primary" onClick={() => setApplyDialogOpen(true)}>
-            + Apply for Leave
-          </Button>
-        </div>
+        <Button
+          variant="primary"
+          className="w-full sm:w-auto shrink-0"
+          onClick={() => setApplyDialogOpen(true)}
+        >
+          + Apply for Leave
+        </Button>
       </div>
 
-      {busy ? (
-        <LoadingState label="Loading leave requests..." />
-      ) : activeTab === "my" ? (
-        <div className="space-y-5">
-          {(myBalances.length > 0 || myLwp.totalCount > 0 || hasUnpaidType) && (
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
-              {myBalances.map((bal) => {
-                const isUnlimited = bal.isUnlimited || Number(bal.allocatedQuota) === -1;
-                const rem = Number(bal.closingBalance) || 0;
-                const alloc = Number(bal.allocatedQuota) || 0;
+      <div className="flex-1 min-h-0 w-full overflow-y-auto pr-1 pb-4">
+        {busy ? (
+          <LoadingState label="Loading leave requests..." />
+        ) : activeTab === "team" && canViewTeam ? (
+          <LeaveCalendarSection mode="team" refreshToken={calendarRefreshToken} />
+        ) : activeTab === "my" ? (
+          <LeaveCalendarSection
+            mode="personal"
+            refreshToken={calendarRefreshToken}
+            myRequestsById={myRequestsById}
+            allMyRequests={myRequests}
+            myBalances={myBalances}
+            myLwp={myLwp}
+            hasUnpaidType={hasUnpaidType}
+            onOpenLwpHistory={() => setLwpModalOpen(true)}
+            onCancelRequest={setCancelTarget}
+          />
+        ) : pendingApprovals.length === 0 ? (
+          <EmptyState
+            title="All Caught Up!"
+            description="There are no pending leave requests awaiting your approval."
+          />
+        ) : (
+          <>
+            {/* Mobile Approval Cards */}
+            <div className="md:hidden space-y-3">
+              {pendingApprovals.map((row) => {
+                const val = row.values || row;
+                const canAct = row.canAct !== false;
+                const waitingMessage =
+                  row.waitingMessage ||
+                  "Waiting for preceding approvers in the chain to approve first.";
+
                 return (
                   <div
-                    key={bal.leaveType}
-                    className="bg-white rounded-lg border border-slate-200 px-4 py-3 shadow-sm"
+                    key={`mob-pend-${row.id}`}
+                    className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs space-y-2.5"
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <span
-                        className="text-xs font-semibold text-slate-600 truncate"
-                        title={bal.leaveType}
-                      >
-                        {bal.leaveType}
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <p className="text-sm font-bold text-slate-900">
+                          {row.applicant?.name || "Employee"}
+                        </p>
+                        {row.applicant?.email && (
+                          <p className="text-xs text-slate-500">{row.applicant.email}</p>
+                        )}
+                      </div>
+                      <span className="rounded-md bg-indigo-50 px-2 py-0.5 text-xs font-semibold text-indigo-700">
+                        {val.leave_type}
                       </span>
-                      {bal.leaveUnit && (
-                        <span className="text-[10px] uppercase tracking-wider text-slate-400">
-                          {bal.leaveUnit}
-                          {bal.isMonthlyAllowance ? " / mo" : ""}
-                        </span>
-                      )}
                     </div>
-                    <div className="mt-1 flex items-baseline gap-1.5">
-                      <span
-                        className={`text-xl font-bold ${
-                          isUnlimited
-                            ? "text-indigo-600"
-                            : rem > 0
-                              ? "text-emerald-700"
-                              : "text-rose-600"
-                        }`}
-                      >
-                        {isUnlimited ? "∞" : Number.isInteger(rem) ? rem : Number(rem.toFixed(2))}
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="font-medium text-slate-800">
+                        {formatDateRangeDDMMYYYY(val.start_date, val.end_date)}
                       </span>
-                      {!isUnlimited && (
-                        <span className="text-xs text-slate-400">
-                          / {Number.isInteger(alloc) ? alloc : Number(alloc.toFixed(2))}
-                        </span>
-                      )}
+                      <span className="font-semibold text-indigo-600">{val.days} Days</span>
                     </div>
+
+                    {(val.is_unpaid_leave || (val.lwp_converted && Number(val.lwp_units) > 0)) && (
+                      <LeavePayBadges
+                        leaveType={val.leave_type}
+                        paidUnits={val.paid_units}
+                        lwpUnits={val.is_unpaid_leave ? val.days : val.lwp_units}
+                        leaveUnit={val.leave_unit || "days"}
+                        lwpSource={val.lwp_source}
+                        notes={val.balance_breakdown_message}
+                        isUnpaidLeave={val.is_unpaid_leave}
+                        hideWhenPurePaid
+                      />
+                    )}
+
+                    {val.reason && (
+                      <p className="text-xs text-slate-600 bg-slate-50 rounded p-2">
+                        {val.reason}
+                      </p>
+                    )}
+
+                    {canAct ? (
+                      <div className="flex items-center gap-2 pt-1">
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          className="flex-1"
+                          onClick={() => setReviewDialog({ request: row, action: "approve" })}
+                        >
+                          Approve
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="danger"
+                          className="flex-1"
+                          onClick={() => setReviewDialog({ request: row, action: "reject" })}
+                        >
+                          Reject
+                        </Button>
+                      </div>
+                    ) : (
+                      <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
+                        ⏳ {waitingMessage}
+                      </div>
+                    )}
                   </div>
                 );
               })}
-
-              {(myLwp.totalCount > 0 || hasUnpaidType) && (
-                <button
-                  type="button"
-                  onClick={() => setLwpModalOpen(true)}
-                  className={`text-left rounded-lg border px-4 py-3 shadow-sm transition-colors ${
-                    Number(myLwp.totalDays) > 0
-                      ? "border-amber-300 bg-amber-50/70 hover:bg-amber-50"
-                      : "border-slate-200 bg-white hover:bg-slate-50"
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-amber-900 truncate">
-                      LWP Taken ({currentYear})
-                    </span>
-                    <span className="text-[10px] uppercase tracking-wider text-amber-700">
-                      Unpaid
-                    </span>
-                  </div>
-                  <div className="mt-1 flex items-baseline justify-between gap-2">
-                    <span
-                      className={`text-xl font-bold ${
-                        Number(myLwp.totalDays) > 0 ? "text-rose-700" : "text-slate-600"
-                      }`}
-                    >
-                      {Number.isInteger(Number(myLwp.totalDays))
-                        ? myLwp.totalDays
-                        : Number(Number(myLwp.totalDays).toFixed(2))}
-                    </span>
-                    <span className="text-[11px] font-medium text-indigo-600">
-                      {myLwp.totalCount > 0 ? `${myLwp.totalCount} entry →` : "No LWP"}
-                    </span>
-                  </div>
-                </button>
-              )}
             </div>
-          )}
 
-          {myRequests.length === 0 ? (
-            <EmptyState
-              title="No Leave Applications"
-              description="You haven't submitted any leave applications yet."
-              action={
-                <Button variant="primary" onClick={() => setApplyDialogOpen(true)}>
-                  Apply for Leave
-                </Button>
-              }
-            />
-          ) : (
-            <div className="bg-white rounded-lg border border-slate-200 shadow-sm overflow-hidden">
-              <DataTable columns={myColumns} rows={myRequests} rowKey="id" />
+            {/* Desktop Approval Table */}
+            <div className="hidden md:block bg-white rounded-lg border border-slate-200 shadow-sm overflow-hidden">
+              <DataTable columns={pendingColumns} rows={pendingApprovals} rowKey="id" />
             </div>
-          )}
-        </div>
-      ) : pendingApprovals.length === 0 ? (
-        <EmptyState
-          title="All Caught Up!"
-          description="There are no pending leave requests awaiting your approval."
-        />
-      ) : (
-        <div className="bg-white rounded-lg border border-slate-200 shadow-sm overflow-hidden">
-          <DataTable columns={pendingColumns} rows={pendingApprovals} rowKey="id" />
-        </div>
-      )}
+          </>
+        )}
+      </div>
 
       {/* Apply Leave Modal */}
       {applyDialogOpen && (
@@ -630,6 +465,7 @@ export default function LeaveRequestsPage() {
             reloadMyBalances();
             reloadMyLwp();
             reloadPending();
+            setCalendarRefreshToken((c) => c + 1);
           }}
         />
       )}

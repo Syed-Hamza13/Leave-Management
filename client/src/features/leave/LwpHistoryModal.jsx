@@ -105,7 +105,32 @@ export default function LwpHistoryModal({
           />
         ) : (
           <div className="max-h-[55vh] overflow-y-auto rounded-lg border border-slate-200">
-            <DataTable columns={columns} rows={records} rowKey="id" />
+            <div className="sm:hidden divide-y divide-slate-100">
+              {records.map((row) => (
+                <div key={`mob-lwp-${row.id}`} className="p-3 space-y-1.5 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-slate-900">
+                      {formatDateRangeDDMMYYYY(row.startDate, row.endDate)}
+                    </span>
+                    <Badge tone="danger">
+                      {formatNum(row.lwpUnits ?? row.lwpDays)} {row.leaveUnit || "days"}
+                    </Badge>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-medium text-slate-700">{row.leaveType}</span>
+                    <Badge tone={lwpSourceTone(row.lwpSource)}>
+                      {formatLwpSourceLabel(row.lwpSource)}
+                    </Badge>
+                  </div>
+                  {(row.reason || row.notes) && (
+                    <p className="text-slate-500">{row.reason || row.notes}</p>
+                  )}
+                </div>
+              ))}
+            </div>
+            <div className="hidden sm:block">
+              <DataTable columns={columns} rows={records} rowKey="id" />
+            </div>
           </div>
         )}
 

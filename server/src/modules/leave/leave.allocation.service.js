@@ -380,6 +380,15 @@ export function findUsagePolicyForType(policies, leaveTypeItem) {
       saved?.usageCapMode === "monthly_limit" ? "monthly_limit" : "full_balance",
     quotaResetMode: saved?.quotaResetMode || "annual_pool",
     overflowPolicy: saved?.overflowPolicy || "block",
+    sandwichEnabled: saved?.sandwichEnabled !== false,
+    maxCarryForward:
+      saved?.maxCarryForward !== null && saved?.maxCarryForward !== undefined
+        ? Math.max(0, Number(saved.maxCarryForward))
+        : null,
+    maxAccumulationCap:
+      saved?.maxAccumulationCap !== null && saved?.maxAccumulationCap !== undefined
+        ? Math.max(0, Number(saved.maxAccumulationCap))
+        : null,
     reasonMode:
       saved?.reasonMode === "always_required" || saved?.reasonMode === "above_days"
         ? saved.reasonMode
@@ -411,6 +420,58 @@ export function findUsagePolicyForType(policies, leaveTypeItem) {
       saved?.noticeMessageTemplate && String(saved.noticeMessageTemplate).trim()
         ? String(saved.noticeMessageTemplate).trim()
         : null,
+    scheduledPolicy:
+      saved?.scheduledPolicy &&
+      typeof saved.scheduledPolicy === "object" &&
+      Number(saved.scheduledPolicy.effectiveFromYear) > 0
+        ? saved.scheduledPolicy
+        : null,
+  };
+}
+
+/**
+ * Resolves the effective usage/carry-forward/sandwich policy for a specific year,
+ * applying any future scheduled customization when targetYear >= effectiveFromYear.
+ */
+export function resolveEffectiveUsagePolicy(policy, targetYear = null) {
+  const yearNum = Number(targetYear) || new Date().getFullYear();
+  const base = policy || {};
+  const sched = base.scheduledPolicy;
+
+  if (
+    sched &&
+    typeof sched === "object" &&
+    Number(sched.effectiveFromYear) > 0 &&
+    yearNum >= Number(sched.effectiveFromYear)
+  ) {
+    return {
+      ...base,
+      ...sched,
+      sandwichEnabled:
+        sched.sandwichEnabled !== undefined
+          ? sched.sandwichEnabled !== false
+          : base.sandwichEnabled !== false,
+      maxCarryForward:
+        sched.maxCarryForward !== undefined
+          ? sched.maxCarryForward === null
+            ? null
+            : Math.max(0, Number(sched.maxCarryForward))
+          : base.maxCarryForward ?? null,
+      maxAccumulationCap:
+        sched.maxAccumulationCap !== undefined
+          ? sched.maxAccumulationCap === null
+            ? null
+            : Math.max(0, Number(sched.maxAccumulationCap))
+          : base.maxAccumulationCap ?? null,
+      isScheduledPolicyApplied: true,
+      appliedFromYear: Number(sched.effectiveFromYear),
+    };
+  }
+
+  return {
+    ...base,
+    isScheduledPolicyApplied: false,
+    appliedFromYear: null,
   };
 }
 

@@ -6,6 +6,7 @@ import ConfirmDialog from "../../components/ui/ConfirmDialog.jsx";
 import EmptyState from "../../components/ui/EmptyState.jsx";
 import { LoadingState } from "../../components/ui/LoadingState.jsx";
 import Modal from "../../components/ui/Modal.jsx";
+import NumberInput from "../../components/ui/NumberInput.jsx";
 import SearchInput from "../../components/ui/SearchInput.jsx";
 import Select from "../../components/ui/Select.jsx";
 import TextInput from "../../components/ui/TextInput.jsx";
@@ -95,6 +96,18 @@ export default function LeaveRulesPage() {
   const [ccRequestMessageTemplate, setCcRequestMessageTemplate] = useState(DEFAULT_CC_REQUEST_MESSAGE);
   const [ccApprovalTitleTemplate, setCcApprovalTitleTemplate] = useState(DEFAULT_CC_APPROVAL_TITLE);
   const [ccApprovalMessageTemplate, setCcApprovalMessageTemplate] = useState(DEFAULT_CC_APPROVAL_MESSAGE);
+  const currentYear = new Date().getFullYear();
+  const nextYear = currentYear + 1;
+  const [sandwichRuleEnabled, setSandwichRuleEnabled] = useState(true);
+  const [sandwichThresholdDays, setSandwichThresholdDays] = useState("7");
+  const [sandwichScheduleNextYear, setSandwichScheduleNextYear] = useState(false);
+  const [sandwichEffectiveYear, setSandwichEffectiveYear] = useState(nextYear);
+  const [scheduledSandwichEnabled, setScheduledSandwichEnabled] = useState(true);
+  const [scheduledSandwichThreshold, setScheduledSandwichThreshold] = useState("7");
+  const [carryForwardExecutionMode, setCarryForwardExecutionMode] = useState(
+    "notify_admin_approval"
+  );
+  const [carryForwardReminderEnabled, setCarryForwardReminderEnabled] = useState(true);
   const [settingsLoading, setSettingsLoading] = useState(false);
 
   const {
@@ -128,6 +141,31 @@ export default function LeaveRulesPage() {
       setCcRequestMessageTemplate(s.ccRequestMessageTemplate || DEFAULT_CC_REQUEST_MESSAGE);
       setCcApprovalTitleTemplate(s.ccApprovalTitleTemplate || DEFAULT_CC_APPROVAL_TITLE);
       setCcApprovalMessageTemplate(s.ccApprovalMessageTemplate || DEFAULT_CC_APPROVAL_MESSAGE);
+      setSandwichRuleEnabled(s.sandwichRuleEnabled !== false);
+      setSandwichThresholdDays(
+        s.sandwichThresholdDays != null ? String(s.sandwichThresholdDays) : "7"
+      );
+      if (s.scheduledSandwichRule && Number(s.scheduledSandwichRule.effectiveFromYear) > currentYear) {
+        setSandwichScheduleNextYear(true);
+        setSandwichEffectiveYear(Number(s.scheduledSandwichRule.effectiveFromYear));
+        setScheduledSandwichEnabled(s.scheduledSandwichRule.enabled !== false);
+        setScheduledSandwichThreshold(
+          s.scheduledSandwichRule.thresholdDays != null
+            ? String(s.scheduledSandwichRule.thresholdDays)
+            : "7"
+        );
+      } else {
+        setSandwichScheduleNextYear(false);
+        setSandwichEffectiveYear(nextYear);
+        setScheduledSandwichEnabled(s.sandwichRuleEnabled !== false);
+        setScheduledSandwichThreshold(
+          s.sandwichThresholdDays != null ? String(s.sandwichThresholdDays) : "7"
+        );
+      }
+      setCarryForwardExecutionMode(
+        s.carryForwardExecutionMode === "automatic" ? "automatic" : "notify_admin_approval"
+      );
+      setCarryForwardReminderEnabled(s.carryForwardReminderEnabled !== false);
     } catch (err) {
       console.error("Failed to load settings:", err);
       setWaitingMessageTemplate(DEFAULT_WAITING_TEMPLATE);
@@ -168,6 +206,20 @@ export default function LeaveRulesPage() {
         ccRequestMessageTemplate: ccRequestMessageTemplate.trim() || DEFAULT_CC_REQUEST_MESSAGE,
         ccApprovalTitleTemplate: ccApprovalTitleTemplate.trim() || DEFAULT_CC_APPROVAL_TITLE,
         ccApprovalMessageTemplate: ccApprovalMessageTemplate.trim() || DEFAULT_CC_APPROVAL_MESSAGE,
+        sandwichRuleEnabled: Boolean(sandwichRuleEnabled),
+        sandwichThresholdDays: Math.max(1, Math.min(60, Number(sandwichThresholdDays) || 7)),
+        scheduledSandwichRule: sandwichScheduleNextYear
+          ? {
+              effectiveFromYear: Math.max(nextYear, Number(sandwichEffectiveYear) || nextYear),
+              enabled: Boolean(scheduledSandwichEnabled),
+              thresholdDays: Math.max(
+                1,
+                Math.min(60, Number(scheduledSandwichThreshold) || 7)
+              ),
+            }
+          : null,
+        carryForwardExecutionMode,
+        carryForwardReminderEnabled: Boolean(carryForwardReminderEnabled),
       })
     );
     if (!outcome.ok) {
@@ -1264,6 +1316,163 @@ export default function LeaveRulesPage() {
                   </div>
                 </div>
 
+                {/* Global Sandwich Sunday / Holiday Rule Section */}
+                <div className="p-4 rounded-xl border border-indigo-200/80 bg-indigo-50/30 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-indigo-100">
+                    <div>
+                      <h4 className="text-sm font-bold text-slate-900">
+                        Sandwich Sunday &amp; Holiday Rule
+                      </h4>
+                      <p className="text-xs text-slate-500">
+                        Controls whether Sundays/holidays between leave dates are counted on longer leaves (can also be toggled per leave type in Leave Allocations).
+                      </p>
+                    </div>
+                    <Toggle
+                      checked={sandwichRuleEnabled}
+                      onChange={setSandwichRuleEnabled}
+                      label={sandwichRuleEnabled ? "Enabled Globally" : "Disabled Globally"}
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+                    <NumberInput
+                      id="sandwich-threshold-days"
+                      label="Waive Sundays/Holidays up to (days)"
+                      min={1}
+                      max={60}
+                      step="1"
+                      value={sandwichThresholdDays}
+                      onChange={(e) => setSandwichThresholdDays(e.target.value)}
+                      hint={`Leaves up to ${Math.max(1, Number(sandwichThresholdDays) || 7)} days exclude Sundays/holidays; ${Math.max(1, Number(sandwichThresholdDays) || 7) + 1}+ days count them.`}
+                    />
+
+                    <div className="rounded-lg border border-slate-200 bg-white p-3 space-y-2.5">
+                      <label className="flex items-center justify-between gap-2 cursor-pointer">
+                        <div>
+                          <p className="text-xs font-semibold text-slate-800">
+                            Schedule different rule for {sandwichEffectiveYear}+
+                          </p>
+                          <p className="text-[11px] text-slate-500">
+                            Keep {currentYear} unchanged and switch automatically from {sandwichEffectiveYear}.
+                          </p>
+                        </div>
+                        <input
+                          type="checkbox"
+                          checked={sandwichScheduleNextYear}
+                          onChange={(e) => setSandwichScheduleNextYear(e.target.checked)}
+                          className="h-4 w-4 accent-indigo-600 rounded"
+                        />
+                      </label>
+
+                      {sandwichScheduleNextYear && (
+                        <div className="pt-2 border-t border-slate-100 space-y-2.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-medium text-slate-700">
+                              From {sandwichEffectiveYear} Status:
+                            </span>
+                            <Toggle
+                              checked={scheduledSandwichEnabled}
+                              onChange={setScheduledSandwichEnabled}
+                              label={scheduledSandwichEnabled ? "Enabled" : "Disabled"}
+                            />
+                          </div>
+                          <div className="grid grid-cols-2 gap-2">
+                            <NumberInput
+                              id="sandwich-effective-year"
+                              label="Effective Year"
+                              min={nextYear}
+                              max={2100}
+                              step="1"
+                              value={String(sandwichEffectiveYear)}
+                              onChange={(e) =>
+                                setSandwichEffectiveYear(
+                                  Math.max(nextYear, Number(e.target.value) || nextYear)
+                                )
+                              }
+                            />
+                            <NumberInput
+                              id="sandwich-scheduled-threshold"
+                              label="Waive Up To (Days)"
+                              min={1}
+                              max={60}
+                              step="1"
+                              value={scheduledSandwichThreshold}
+                              onChange={(e) => setScheduledSandwichThreshold(e.target.value)}
+                            />
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Year-End Carry Forward Automation Section */}
+                <div className="p-4 rounded-xl border border-emerald-200/80 bg-emerald-50/30 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-emerald-100">
+                    <div>
+                      <h4 className="text-sm font-bold text-slate-900">
+                        Year-End Carry Forward Automation
+                      </h4>
+                      <p className="text-xs text-slate-500">
+                        Choose how unused balances move to the new year (and dissolve excess) when the calendar year changes.
+                      </p>
+                    </div>
+                    <Toggle
+                      checked={carryForwardReminderEnabled}
+                      onChange={setCarryForwardReminderEnabled}
+                      label={carryForwardReminderEnabled ? "Admin Bell On" : "Bell Off"}
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    <label
+                      className={`flex cursor-pointer items-start gap-2.5 rounded-lg border p-3 text-xs transition-colors ${
+                        carryForwardExecutionMode === "notify_admin_approval"
+                          ? "border-emerald-500 bg-white shadow-xs"
+                          : "border-slate-200 bg-white/70 hover:bg-white"
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name="carryForwardExecutionMode"
+                        checked={carryForwardExecutionMode === "notify_admin_approval"}
+                        onChange={() => setCarryForwardExecutionMode("notify_admin_approval")}
+                        className="mt-0.5 accent-emerald-600"
+                      />
+                      <div>
+                        <p className="font-semibold text-slate-900">
+                          Super Admin Notification &amp; Approval (Recommended)
+                        </p>
+                        <p className="text-slate-600 mt-0.5">
+                          Sends a notification to Super Admin on new year start to review, adjust, and approve Carry Forward in Leave Allocations.
+                        </p>
+                      </div>
+                    </label>
+
+                    <label
+                      className={`flex cursor-pointer items-start gap-2.5 rounded-lg border p-3 text-xs transition-colors ${
+                        carryForwardExecutionMode === "automatic"
+                          ? "border-indigo-500 bg-white shadow-xs"
+                          : "border-slate-200 bg-white/70 hover:bg-white"
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name="carryForwardExecutionMode"
+                        checked={carryForwardExecutionMode === "automatic"}
+                        onChange={() => setCarryForwardExecutionMode("automatic")}
+                        className="mt-0.5 accent-indigo-600"
+                      />
+                      <div>
+                        <p className="font-semibold text-slate-900">Automatic Year-End Rollover</p>
+                        <p className="text-slate-600 mt-0.5">
+                          Automatically calculates Carry Forward &amp; dissolves excess using each leave type&apos;s configured caps when the year changes.
+                        </p>
+                      </div>
+                    </label>
+                  </div>
+                </div>
+
                 {/* Extensibility Placeholder Card */}
                 <div className="p-3.5 rounded-lg bg-amber-50/60 border border-amber-200/80 flex items-start gap-2.5 text-xs text-amber-800">
                   <span className="text-base leading-none">💡</span>
@@ -1281,7 +1490,7 @@ export default function LeaveRulesPage() {
                       openResetConfirm({
                         title: "Reset All Workflow & Notification Settings",
                         message:
-                          "Are you sure you want to reset ALL workflow tooltips and CC notification templates back to default?",
+                          "Are you sure you want to reset ALL workflow tooltips, Sandwich defaults, Carry Forward mode, and CC notification templates back to default?",
                         onApply: () => {
                           setWaitingMessageTemplate(DEFAULT_WAITING_TEMPLATE);
                           setMyStatusTooltipEnabled(true);
@@ -1294,6 +1503,14 @@ export default function LeaveRulesPage() {
                           setCcRequestMessageTemplate(DEFAULT_CC_REQUEST_MESSAGE);
                           setCcApprovalTitleTemplate(DEFAULT_CC_APPROVAL_TITLE);
                           setCcApprovalMessageTemplate(DEFAULT_CC_APPROVAL_MESSAGE);
+                          setSandwichRuleEnabled(true);
+                          setSandwichThresholdDays("7");
+                          setSandwichScheduleNextYear(false);
+                          setSandwichEffectiveYear(nextYear);
+                          setScheduledSandwichEnabled(true);
+                          setScheduledSandwichThreshold("7");
+                          setCarryForwardExecutionMode("notify_admin_approval");
+                          setCarryForwardReminderEnabled(true);
                         },
                       })
                     }

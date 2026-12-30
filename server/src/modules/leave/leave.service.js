@@ -38,10 +38,13 @@ import {
 } from "./leave.balance.service.js";
 import {
   evaluateReasonRequirement,
+  findUsagePolicyForType,
   getLeaveTypesCatalog,
   getMyLeaveBalances,
+  getUsagePolicies,
   listLwpRecords,
   loadActiveUsersWithProfiles,
+  resolveEffectiveUsagePolicy,
   roundAmount,
 } from "./leave.allocation.service.js";
 import {
@@ -51,6 +54,7 @@ import {
   saveHolidays as repoSaveHolidays,
   findLeaveSettings,
   saveLeaveSettings as repoSaveLeaveSettings,
+  resolveEffectiveLeaveSettings,
   DEFAULT_LEAVE_SETTINGS,
 } from "./leave.repository.js";
 
@@ -275,8 +279,17 @@ export async function previewLeaveRequest({
   leaveType = "Privilege Leave",
   isEmergency = false,
 }) {
-  const applicant = await loadApplicantUser(applicantId);
-  const holidays = await repoFindHolidays();
+  const targetYear = Number(String(startDate || "").slice(0, 4)) || new Date().getFullYear();
+  const [applicant, holidays, leaveSettings, usagePolicies] = await Promise.all([
+    loadApplicantUser(applicantId),
+    repoFindHolidays(),
+    findLeaveSettings(),
+    getUsagePolicies(),
+  ]);
+
+  const effectiveSettings = resolveEffectiveLeaveSettings(leaveSettings, targetYear);
+  const rawUsagePolicy = findUsagePolicyForType(usagePolicies, leaveType);
+  const effectiveUsagePolicy = resolveEffectiveUsagePolicy(rawUsagePolicy, targetYear);
 
   const isShortLeave = String(leaveType).toLowerCase().includes("short");
   const effectiveSession =
@@ -292,6 +305,12 @@ export async function previewLeaveRequest({
     session: effectiveSession,
     leaveType,
     holidays,
+    config: {
+      applySandwichRule:
+        Boolean(effectiveSettings.sandwichRuleEnabled) &&
+        Boolean(effectiveUsagePolicy.sandwichEnabled !== false),
+      sandwichThresholdDays: Number(effectiveSettings.sandwichThresholdDays ?? 7) || 7,
+    },
   });
 
   const balanceInfo = await checkLeaveBalance({

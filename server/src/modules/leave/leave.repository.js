@@ -56,7 +56,46 @@ export const DEFAULT_LEAVE_SETTINGS = {
   ccApprovalTitleTemplate: "Leave Approved: {applicant}",
   ccApprovalMessageTemplate:
     "{applicant}'s {leaveType} request for {days} day(s) ({startDate} to {endDate}) has been approved by {approver}.",
+  sandwichRuleEnabled: true,
+  sandwichThresholdDays: 7,
+  scheduledSandwichRule: null,
+  carryForwardExecutionMode: "notify_admin_approval",
+  carryForwardReminderEnabled: true,
 };
+
+/**
+ * Resolves effective leave settings (such as Sandwich Rule) for a given calendar year,
+ * applying any future scheduled customization when targetYear >= effectiveFromYear.
+ */
+export function resolveEffectiveLeaveSettings(settings = {}, targetYear = null) {
+  const base = { ...DEFAULT_LEAVE_SETTINGS, ...(settings || {}) };
+  const yearNum = Number(targetYear) || new Date().getFullYear();
+  const scheduled = base.scheduledSandwichRule;
+
+  if (
+    scheduled &&
+    typeof scheduled === "object" &&
+    Number(scheduled.effectiveFromYear) > 0 &&
+    yearNum >= Number(scheduled.effectiveFromYear)
+  ) {
+    return {
+      ...base,
+      sandwichRuleEnabled: Boolean(scheduled.enabled),
+      sandwichThresholdDays: Math.max(
+        1,
+        Number(scheduled.thresholdDays ?? base.sandwichThresholdDays ?? 7) || 7
+      ),
+      isScheduledSandwichActive: true,
+    };
+  }
+
+  return {
+    ...base,
+    sandwichRuleEnabled: base.sandwichRuleEnabled !== false,
+    sandwichThresholdDays: Math.max(1, Number(base.sandwichThresholdDays ?? 7) || 7),
+    isScheduledSandwichActive: false,
+  };
+}
 
 export async function findLeaveSettings() {
   const row = await findSettingRow("leave_settings");

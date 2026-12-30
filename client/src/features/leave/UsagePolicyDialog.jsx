@@ -1,10 +1,11 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import Badge from "../../components/ui/Badge.jsx";
 import Button from "../../components/ui/Button.jsx";
 import Modal from "../../components/ui/Modal.jsx";
 import NumberInput from "../../components/ui/NumberInput.jsx";
 import TextInput from "../../components/ui/TextInput.jsx";
+import Toggle from "../../components/ui/Toggle.jsx";
 import { formatDateDDMMYYYY } from "../../lib/dates.js";
 
 function formatDayOffsetLabel(daysAhead) {
@@ -35,8 +36,22 @@ export default function UsagePolicyDialog({
 }) {
   const lt = leaveTypeItem || {};
   const unit = lt.leaveUnit || "days";
+  const currentYear = new Date().getFullYear();
+  const nextYear = currentYear + 1;
   const hasCatalogMonthly =
     lt.accrualFrequency === "monthly" && Number(lt.accrualAmount) > 0;
+
+  const initialScheduled = initialPolicy?.scheduledPolicy || null;
+
+  const [applyTiming, setApplyTiming] = useState("immediate");
+  const [effectiveFromYear, setEffectiveFromYear] = useState(
+    String(
+      initialScheduled?.effectiveFromYear && Number(initialScheduled.effectiveFromYear) > currentYear
+        ? initialScheduled.effectiveFromYear
+        : nextYear
+    )
+  );
+  const [scheduledCleared, setScheduledCleared] = useState(false);
 
   const [leaveCategory, setLeaveCategory] = useState(
     initialPolicy?.leaveCategory === "special" || lt.leaveCategory === "special"
@@ -56,6 +71,20 @@ export default function UsagePolicyDialog({
   );
   const [overflowPolicy, setOverflowPolicy] = useState(
     initialPolicy?.overflowPolicy || "block"
+  );
+  const [sandwichEnabled, setSandwichEnabled] = useState(
+    initialPolicy?.sandwichEnabled !== false
+  );
+  const [maxCarryForward, setMaxCarryForward] = useState(
+    initialPolicy?.maxCarryForward !== null && initialPolicy?.maxCarryForward !== undefined
+      ? String(initialPolicy.maxCarryForward)
+      : ""
+  );
+  const [maxAccumulationCap, setMaxAccumulationCap] = useState(
+    initialPolicy?.maxAccumulationCap !== null &&
+      initialPolicy?.maxAccumulationCap !== undefined
+      ? String(initialPolicy.maxAccumulationCap)
+      : ""
   );
   const [reasonMode, setReasonMode] = useState(
     initialPolicy?.reasonMode || "optional"
@@ -94,16 +123,18 @@ export default function UsagePolicyDialog({
     initialPolicy?.noticeMessageTemplate || ""
   );
 
-  function handleSubmit(e) {
-    e.preventDefault();
-    onSave({
-      leaveType: lt.leaveType,
-      leaveTypeRecordId: lt.recordId ?? null,
-      leaveCategory,
-      payType,
+  function readCurrentCoreFields() {
+    return {
       usageCapMode,
       quotaResetMode,
       overflowPolicy,
+      sandwichEnabled: Boolean(sandwichEnabled),
+      maxCarryForward:
+        maxCarryForward.trim() === "" ? null : Math.max(0, Number(maxCarryForward) || 0),
+      maxAccumulationCap:
+        maxAccumulationCap.trim() === ""
+          ? null
+          : Math.max(0, Number(maxAccumulationCap) || 0),
       reasonMode,
       reasonRequiredAfterDays:
         reasonMode === "above_days" ? Math.max(0, Number(reasonRequiredAfterDays) || 0) : null,
@@ -116,6 +147,114 @@ export default function UsagePolicyDialog({
         noticeMode === "by_duration" ? Math.max(0, Number(noticeDaysLong) || 0) : null,
       noticeAction,
       noticeMessageTemplate: noticeMessageTemplate.trim() || null,
+    };
+  }
+
+  function applyCoreFields(src = {}) {
+    setUsageCapMode(src.usageCapMode === "monthly_limit" ? "monthly_limit" : "full_balance");
+    setQuotaResetMode(src.quotaResetMode || "annual_pool");
+    setOverflowPolicy(src.overflowPolicy || "block");
+    setSandwichEnabled(src.sandwichEnabled !== false);
+    setMaxCarryForward(
+      src.maxCarryForward !== null && src.maxCarryForward !== undefined
+        ? String(src.maxCarryForward)
+        : ""
+    );
+    setMaxAccumulationCap(
+      src.maxAccumulationCap !== null && src.maxAccumulationCap !== undefined
+        ? String(src.maxAccumulationCap)
+        : ""
+    );
+    setReasonMode(src.reasonMode || "optional");
+    setReasonRequiredAfterDays(
+      src.reasonRequiredAfterDays !== null && src.reasonRequiredAfterDays !== undefined
+        ? String(src.reasonRequiredAfterDays)
+        : "2"
+    );
+    setNoticeMode(src.noticeMode || "by_duration");
+    setNoticeThresholdDays(
+      src.noticeThresholdDays !== null && src.noticeThresholdDays !== undefined
+        ? String(src.noticeThresholdDays)
+        : "6"
+    );
+    setNoticeDaysNormal(
+      src.noticeDaysNormal !== null && src.noticeDaysNormal !== undefined
+        ? String(src.noticeDaysNormal)
+        : "2"
+    );
+    setNoticeDaysLong(
+      src.noticeDaysLong !== null && src.noticeDaysLong !== undefined
+        ? String(src.noticeDaysLong)
+        : "7"
+    );
+    setNoticeAction(src.noticeAction === "block" ? "block" : "warn");
+    setNoticeMessageTemplate(src.noticeMessageTemplate || "");
+  }
+
+  const immediateDraftRef = useRef(null);
+  const scheduledDraftRef = useRef(initialScheduled);
+
+  function handleTimingSwitch(nextTiming) {
+    if (nextTiming === applyTiming) return;
+    if (nextTiming === "scheduled") {
+      immediateDraftRef.current = readCurrentCoreFields();
+      const target = scheduledDraftRef.current || immediateDraftRef.current;
+      applyCoreFields(target);
+      setScheduledCleared(false);
+    } else {
+      scheduledDraftRef.current = {
+        effectiveFromYear: Math.max(nextYear, Number(effectiveFromYear) || nextYear),
+        ...readCurrentCoreFields(),
+      };
+      if (immediateDraftRef.current) {
+        applyCoreFields(immediateDraftRef.current);
+      }
+    }
+    setApplyTiming(nextTiming);
+  }
+
+  function handleSubmit(e) {
+    e.preventDefault();
+    const formCore = readCurrentCoreFields();
+
+    if (applyTiming === "scheduled") {
+      const baseImmediate = immediateDraftRef.current || {
+        usageCapMode: initialPolicy?.usageCapMode === "monthly_limit" ? "monthly_limit" : "full_balance",
+        quotaResetMode: initialPolicy?.quotaResetMode || "annual_pool",
+        overflowPolicy: initialPolicy?.overflowPolicy || "block",
+        sandwichEnabled: initialPolicy?.sandwichEnabled !== false,
+        maxCarryForward: initialPolicy?.maxCarryForward ?? null,
+        maxAccumulationCap: initialPolicy?.maxAccumulationCap ?? null,
+        reasonMode: initialPolicy?.reasonMode || "optional",
+        reasonRequiredAfterDays: initialPolicy?.reasonRequiredAfterDays ?? null,
+        noticeMode: initialPolicy?.noticeMode || "by_duration",
+        noticeThresholdDays: initialPolicy?.noticeThresholdDays ?? null,
+        noticeDaysNormal: initialPolicy?.noticeDaysNormal ?? null,
+        noticeDaysLong: initialPolicy?.noticeDaysLong ?? null,
+        noticeAction: initialPolicy?.noticeAction === "block" ? "block" : "warn",
+        noticeMessageTemplate: initialPolicy?.noticeMessageTemplate || null,
+      };
+      onSave({
+        leaveType: lt.leaveType,
+        leaveTypeRecordId: lt.recordId ?? null,
+        leaveCategory,
+        payType,
+        ...baseImmediate,
+        scheduledPolicy: {
+          effectiveFromYear: Math.max(nextYear, Number(effectiveFromYear) || nextYear),
+          ...formCore,
+        },
+      });
+      return;
+    }
+
+    onSave({
+      leaveType: lt.leaveType,
+      leaveTypeRecordId: lt.recordId ?? null,
+      leaveCategory,
+      payType,
+      ...formCore,
+      scheduledPolicy: scheduledCleared ? null : scheduledDraftRef.current || null,
     });
   }
 
@@ -150,6 +289,102 @@ export default function UsagePolicyDialog({
             Carry Forward:{" "}
             <span className="font-medium text-slate-900">{lt.carryForward ? "Yes" : "No"}</span>
           </p>
+        </div>
+
+        {/* Queued Schedule Notice */}
+        {initialScheduled && !scheduledCleared && applyTiming === "immediate" && (
+          <div className="rounded-lg border border-indigo-200 bg-indigo-50 px-3.5 py-2.5 text-xs text-indigo-900 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <strong>Scheduled Rule Queued ({initialScheduled.effectiveFromYear}+):</strong>{" "}
+              Sandwich {initialScheduled.sandwichEnabled !== false ? "On" : "Off"}
+              {initialScheduled.maxCarryForward != null
+                ? ` · Max CF: ${initialScheduled.maxCarryForward}`
+                : ""}
+              {initialScheduled.maxAccumulationCap != null
+                ? ` · Max Cap: ${initialScheduled.maxAccumulationCap}`
+                : ""}
+            </div>
+            <div className="flex items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                onClick={() => handleTimingSwitch("scheduled")}
+              >
+                Edit {initialScheduled.effectiveFromYear}+ Schedule
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  scheduledDraftRef.current = null;
+                  setScheduledCleared(true);
+                }}
+              >
+                Clear Schedule
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {/* Apply Timing Switcher */}
+        <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p className="text-xs font-semibold uppercase tracking-wide text-slate-700">
+                Policy Effective Timing
+              </p>
+              <p className="text-[11px] text-slate-500">
+                Customize active rules now or queue new rules cleanly for upcoming years without disturbing {currentYear}.
+              </p>
+            </div>
+            <div className="inline-flex rounded-md border border-slate-200 bg-white p-0.5 text-xs">
+              <button
+                type="button"
+                onClick={() => handleTimingSwitch("immediate")}
+                className={`px-2.5 py-1 rounded font-medium transition-colors ${
+                  applyTiming === "immediate"
+                    ? "bg-indigo-600 text-white"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                Apply Immediately ({currentYear})
+              </button>
+              <button
+                type="button"
+                onClick={() => handleTimingSwitch("scheduled")}
+                className={`px-2.5 py-1 rounded font-medium transition-colors ${
+                  applyTiming === "scheduled"
+                    ? "bg-indigo-600 text-white"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                Schedule Upcoming Year ({nextYear}+)
+              </button>
+            </div>
+          </div>
+
+          {applyTiming === "scheduled" && (
+            <div className="pt-2 border-t border-slate-200 flex flex-wrap items-center gap-3 text-xs">
+              <span className="font-semibold text-indigo-800">Effective From Year:</span>
+              <div className="w-28">
+                <NumberInput
+                  id="policy-effective-year"
+                  aria-label="Policy effective from year"
+                  min={nextYear}
+                  max={2100}
+                  step="1"
+                  value={effectiveFromYear}
+                  onChange={(e) => setEffectiveFromYear(e.target.value)}
+                />
+              </div>
+              <span className="text-slate-600">
+                Changes saved below will keep <strong>{currentYear}</strong> intact and take effect from{" "}
+                <strong>Jan {Math.max(nextYear, Number(effectiveFromYear) || nextYear)}</strong>.
+              </span>
+            </div>
+          )}
         </div>
 
         {/* 0. Leave Category & Pay Type */}
@@ -427,8 +662,64 @@ export default function UsagePolicyDialog({
             </label>
           </div>
         </div>
+
+        {/* 3B. Year-End Carry Forward Limits */}
+        <div className="space-y-3 rounded-lg border border-emerald-200/80 bg-emerald-50/30 p-3.5">
+          <div>
+            <p className="text-xs font-semibold uppercase tracking-wide text-slate-700">
+              Year-End Carry Forward Caps &amp; Dissolution
+            </p>
+            <p className="text-xs text-slate-500 mt-0.5">
+              {lt.carryForward
+                ? "Remaining balance up to Max Carry Forward moves to next year; any excess above these limits dissolves automatically at year-end."
+                : "Note: 'Carry Forward' is currently No in Leave Balance & Types, so unused balance dissolves at year-end unless enabled in catalog or overridden by Super Admin."}
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <NumberInput
+              id="max-carry-forward"
+              label={`Max Carry Forward / Year (${unit})`}
+              min={0}
+              max={3650}
+              step="0.5"
+              value={maxCarryForward}
+              onChange={(e) => setMaxCarryForward(e.target.value)}
+              placeholder="Unlimited (leave blank)"
+              hint="Leave blank for no per-year cap; set e.g. 15 or 30 to dissolve excess above cap."
+            />
+            <NumberInput
+              id="max-accumulation-cap"
+              label={`Max Total Accumulated Balance (${unit})`}
+              min={0}
+              max={3650}
+              step="0.5"
+              value={maxAccumulationCap}
+              onChange={(e) => setMaxAccumulationCap(e.target.value)}
+              placeholder="No ceiling (leave blank)"
+              hint="Optional ceiling (New Quota + Carried Forward cannot exceed this cap)."
+            />
+          </div>
+        </div>
           </>
         )}
+
+        {/* Sandwich Sunday & Holiday Rule (Per Leave Type) */}
+        <div className="rounded-lg border border-slate-200 bg-white p-3.5 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <p className="text-sm font-semibold text-ink">
+              Apply Sandwich Sunday &amp; Holiday Rule
+            </p>
+            <p className="text-xs text-ink-soft">
+              When Global Sandwich Rule is enabled in Leave Rules Settings, sandwiched Sundays/holidays count on longer {lt.leaveType || "leave"} requests exceeding the configured threshold.
+            </p>
+          </div>
+          <Toggle
+            checked={sandwichEnabled}
+            onChange={setSandwichEnabled}
+            label={sandwichEnabled ? "Enabled" : "Exempt"}
+          />
+        </div>
 
         {/* 4. Reason Box Requirement */}
         <div className="space-y-2">
